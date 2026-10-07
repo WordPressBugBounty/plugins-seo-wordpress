@@ -1,9 +1,9 @@
-=== AISEO ===
+=== Praison AI SEO ===
 Contributors: MervinPraison
 Tags: seo, ai, openai, schema, sitemap
 Requires at least: 5.0
-Tested up to: 6.9
-Stable tag: 5.0.9
+Tested up to: 7.1
+Stable tag: 5.0.10
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -12,7 +12,7 @@ AI-powered SEO optimization for WordPress. Generate meta descriptions, titles, s
 
 == Description ==
 
-AISEO is a powerful AI-powered SEO plugin that helps you optimize your WordPress content using OpenAI's GPT-4o-mini model. Automatically generate SEO-optimized meta titles, descriptions, schema markup, and get comprehensive content analysis.
+Praison AI SEO is a powerful AI-powered SEO plugin that helps you optimize your WordPress content using OpenAI's GPT-4o-mini model. Automatically generate SEO-optimized meta titles, descriptions, schema markup, and get comprehensive content analysis.
 
 = Key Features =
 
@@ -163,6 +163,9 @@ Yes! AISEO is compatible with WPML, Polylang, and TranslatePress. It can sync me
 8. Import/Export functionality
 
 == Changelog ==
+
+= 5.0.10 =
+* Security: Require a per-post edit_post capability check before bulk, import, export, and AJAX SEO metadata changes, so a Contributor cannot modify posts they do not own
 
 = 5.0.9 =
 * Remove the global browser-console AJAX interceptor that logged every AISEO request's payload and nonce to devtools

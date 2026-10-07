@@ -1567,6 +1567,10 @@ class AISEO_Admin {
         if (!$post_id || empty($value)) {
             wp_send_json_error('Invalid data');
         }
+
+        if (!current_user_can('edit_post', $post_id)) {
+            wp_send_json_error('Permission denied');
+        }
         
         // Update post meta for SEO title
         update_post_meta($post_id, '_aiseo_title', $value);
@@ -1589,6 +1593,10 @@ class AISEO_Admin {
         
         if (!$post_id || empty($value)) {
             wp_send_json_error('Invalid data');
+        }
+
+        if (!current_user_can('edit_post', $post_id)) {
+            wp_send_json_error('Permission denied');
         }
         
         // Update post meta for SEO description
@@ -1661,6 +1669,10 @@ class AISEO_Admin {
         $post = get_post($post_id);
         if (!$post) {
             wp_send_json_error('Post not found');
+        }
+
+        if (!current_user_can('edit_post', $post_id)) {
+            wp_send_json_error('Permission denied');
         }
         
         // Generate alt text from image filename
