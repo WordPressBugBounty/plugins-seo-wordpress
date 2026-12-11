@@ -77,8 +77,8 @@ class AISEO_Abilities {
         wp_register_ability_category(
             'aiseo',
             array(
-                'label' => __('Praison AI SEO', 'aiseo'),
-                'description' => __('Read and update Praison AI SEO settings, post meta, and IndexNow.', 'aiseo'),
+                'label' => __('Praison AI SEO', 'seo-wordpress'),
+                'description' => __('Read and update Praison AI SEO settings, post meta, and IndexNow.', 'seo-wordpress'),
             )
         );
     }
@@ -90,11 +90,14 @@ class AISEO_Abilities {
         $this->register_one(
             'aiseo/get-site-seo',
             array(
-                'label' => __('Get site SEO status', 'aiseo'),
-                'description' => __('Returns whether schema, sitemaps, llms.txt, IndexNow and Search Console are on, plus public URLs. Does not invent search rankings.', 'aiseo'),
+                'label' => __('Get site SEO status', 'seo-wordpress'),
+                'description' => __('Returns whether schema, sitemaps, llms.txt, IndexNow and Search Console are on, plus public URLs. Does not invent search rankings.', 'seo-wordpress'),
                 'execute_callback' => array($this, 'get_site_seo'),
                 'permission_callback' => array($this, 'can_read'),
                 'readonly' => true,
+                'idempotent' => true,
+                'destructive' => false,
+                'openWorldHint' => false,
                 'input_schema' => array(
                     'type' => 'object',
                     'additionalProperties' => false,
@@ -106,17 +109,20 @@ class AISEO_Abilities {
         $this->register_one(
             'aiseo/get-post-seo',
             array(
-                'label' => __('Get post SEO fields', 'aiseo'),
-                'description' => __('Returns the saved SEO title, description, keyword, canonical and noindex flag for one post.', 'aiseo'),
+                'label' => __('Get post SEO fields', 'seo-wordpress'),
+                'description' => __('Returns the saved SEO title, description, keyword, canonical and noindex flag for one post.', 'seo-wordpress'),
                 'execute_callback' => array($this, 'get_post_seo'),
                 'permission_callback' => array($this, 'can_edit_given_post'),
                 'readonly' => true,
+                'idempotent' => true,
+                'destructive' => false,
+                'openWorldHint' => false,
                 'input_schema' => array(
                     'type' => 'object',
                     'properties' => array(
                         'post_id' => array(
                             'type' => 'integer',
-                            'description' => __('Post ID.', 'aiseo'),
+                            'description' => __('Post ID.', 'seo-wordpress'),
                         ),
                     ),
                     'required' => array('post_id'),
@@ -128,22 +134,25 @@ class AISEO_Abilities {
         $this->register_one(
             'aiseo/list-posts-seo',
             array(
-                'label' => __('List post SEO fields', 'aiseo'),
-                'description' => __('Returns SEO title, description, keyword and noindex for recent posts of one type. Does not invent search rankings.', 'aiseo'),
+                'label' => __('List post SEO fields', 'seo-wordpress'),
+                'description' => __('Returns SEO title, description, keyword and noindex for recent posts of one type. Does not invent search rankings.', 'seo-wordpress'),
                 'execute_callback' => array($this, 'list_posts_seo'),
                 'permission_callback' => array($this, 'can_read'),
                 'readonly' => true,
+                'idempotent' => true,
+                'destructive' => false,
+                'openWorldHint' => false,
                 'input_schema' => array(
                     'type' => 'object',
                     'properties' => array(
                         'post_type' => array(
                             'type' => 'string',
-                            'description' => __('Post type slug. Default post.', 'aiseo'),
+                            'description' => __('Post type slug. Default post.', 'seo-wordpress'),
                             'default' => 'post',
                         ),
                         'limit' => array(
                             'type' => 'integer',
-                            'description' => __('How many posts to return, 1–20. Default 10.', 'aiseo'),
+                            'description' => __('How many posts to return, 1–20. Default 10.', 'seo-wordpress'),
                             'minimum' => 1,
                             'maximum' => 20,
                             'default' => 10,
@@ -170,33 +179,36 @@ class AISEO_Abilities {
         $this->register_one(
             'aiseo/update-post-seo',
             array(
-                'label' => __('Update post SEO fields', 'aiseo'),
-                'description' => __('Saves SEO title, description, focus keyword and/or noindex for one post. Empty strings clear the field.', 'aiseo'),
+                'label' => __('Update post SEO fields', 'seo-wordpress'),
+                'description' => __('Saves SEO title, description, focus keyword and/or noindex for one post. Empty strings clear the field.', 'seo-wordpress'),
                 'execute_callback' => array($this, 'update_post_seo'),
                 'permission_callback' => array($this, 'can_edit_given_post'),
                 'readonly' => false,
+                'idempotent' => true,
+                'destructive' => false,
+                'openWorldHint' => false,
                 'input_schema' => array(
                     'type' => 'object',
                     'properties' => array(
                         'post_id' => array(
                             'type' => 'integer',
-                            'description' => __('Post ID.', 'aiseo'),
+                            'description' => __('Post ID.', 'seo-wordpress'),
                         ),
                         'title' => array(
                             'type' => 'string',
-                            'description' => __('SEO title. Omit to leave unchanged.', 'aiseo'),
+                            'description' => __('SEO title. Omit to leave unchanged.', 'seo-wordpress'),
                         ),
                         'description' => array(
                             'type' => 'string',
-                            'description' => __('Meta description. Omit to leave unchanged.', 'aiseo'),
+                            'description' => __('Meta description. Omit to leave unchanged.', 'seo-wordpress'),
                         ),
                         'keyword' => array(
                             'type' => 'string',
-                            'description' => __('Focus keyword. Omit to leave unchanged.', 'aiseo'),
+                            'description' => __('Focus keyword. Omit to leave unchanged.', 'seo-wordpress'),
                         ),
                         'noindex' => array(
                             'type' => 'boolean',
-                            'description' => __('Whether the post should be noindex. Omit to leave unchanged.', 'aiseo'),
+                            'description' => __('Whether the post should be noindex. Omit to leave unchanged.', 'seo-wordpress'),
                         ),
                     ),
                     'required' => array('post_id'),
@@ -208,21 +220,24 @@ class AISEO_Abilities {
         $this->register_one(
             'aiseo/generate-post-seo',
             array(
-                'label' => __('Generate post SEO fields', 'aiseo'),
-                'description' => __('Suggests an SEO title and/or meta description from the post content. Does not save unless you then call update-post-seo. Does not invent search rankings.', 'aiseo'),
+                'label' => __('Generate post SEO fields', 'seo-wordpress'),
+                'description' => __('Suggests an SEO title and/or meta description from the post content. Does not save unless you then call update-post-seo. Does not invent search rankings.', 'seo-wordpress'),
                 'execute_callback' => array($this, 'generate_post_seo'),
                 'permission_callback' => array($this, 'can_edit_given_post'),
                 'readonly' => false,
+                'idempotent' => false,
+                'destructive' => false,
+                'openWorldHint' => true,
                 'input_schema' => array(
                     'type' => 'object',
                     'properties' => array(
                         'post_id' => array(
                             'type' => 'integer',
-                            'description' => __('Post ID.', 'aiseo'),
+                            'description' => __('Post ID.', 'seo-wordpress'),
                         ),
                         'fields' => array(
                             'type' => 'array',
-                            'description' => __('Which fields to generate. Default title and description.', 'aiseo'),
+                            'description' => __('Which fields to generate. Default title and description.', 'seo-wordpress'),
                             'items' => array(
                                 'type' => 'string',
                                 'enum' => array('title', 'description'),
@@ -253,11 +268,14 @@ class AISEO_Abilities {
         $this->register_one(
             'aiseo/sitemap',
             array(
-                'label' => __('XML sitemap URL', 'aiseo'),
-                'description' => __('The public XML sitemap index URL when sitemaps are enabled.', 'aiseo'),
+                'label' => __('XML sitemap URL', 'seo-wordpress'),
+                'description' => __('The public XML sitemap index URL when sitemaps are enabled.', 'seo-wordpress'),
                 'execute_callback' => array($this, 'get_sitemap_resource'),
                 'permission_callback' => array($this, 'can_read'),
                 'readonly' => true,
+                'idempotent' => true,
+                'destructive' => false,
+                'openWorldHint' => false,
                 'mcp_type' => 'resource',
                 'uri' => home_url('/sitemap_index.xml'),
                 'output_schema' => array(
@@ -278,11 +296,14 @@ class AISEO_Abilities {
         $this->register_one(
             'aiseo/llms-txt',
             array(
-                'label' => __('llms.txt URL', 'aiseo'),
-                'description' => __('The public llms.txt URL for AI assistants when that file is enabled.', 'aiseo'),
+                'label' => __('llms.txt URL', 'seo-wordpress'),
+                'description' => __('The public llms.txt URL for AI assistants when that file is enabled.', 'seo-wordpress'),
                 'execute_callback' => array($this, 'get_llms_resource'),
                 'permission_callback' => array($this, 'can_read'),
                 'readonly' => true,
+                'idempotent' => true,
+                'destructive' => false,
+                'openWorldHint' => false,
                 'mcp_type' => 'resource',
                 'uri' => home_url('/llms.txt'),
                 'output_schema' => array(
@@ -303,17 +324,20 @@ class AISEO_Abilities {
         $this->register_one(
             'aiseo/ping-indexnow',
             array(
-                'label' => __('Ping IndexNow', 'aiseo'),
-                'description' => __('Submits one URL on this site to IndexNow. The URL must belong to this WordPress site.', 'aiseo'),
+                'label' => __('Ping IndexNow', 'seo-wordpress'),
+                'description' => __('Submits one URL on this site to IndexNow. The URL must belong to this WordPress site.', 'seo-wordpress'),
                 'execute_callback' => array($this, 'ping_indexnow'),
                 'permission_callback' => array($this, 'can_manage_settings'),
                 'readonly' => false,
+                'idempotent' => true,
+                'destructive' => false,
+                'openWorldHint' => true,
                 'input_schema' => array(
                     'type' => 'object',
                     'properties' => array(
                         'url' => array(
                             'type' => 'string',
-                            'description' => __('Absolute URL on this site.', 'aiseo'),
+                            'description' => __('Absolute URL on this site.', 'seo-wordpress'),
                         ),
                     ),
                     'required' => array('url'),
@@ -345,9 +369,12 @@ class AISEO_Abilities {
      */
     private function register_one($name, $args) {
         $readonly = !empty($args['readonly']);
+        $idempotent = array_key_exists('idempotent', $args) ? (bool) $args['idempotent'] : $readonly;
+        $destructive = !empty($args['destructive']);
+        $open_world = !empty($args['openWorldHint']);
         $mcp_type = isset($args['mcp_type']) ? (string) $args['mcp_type'] : 'tool';
         $uri = isset($args['uri']) ? (string) $args['uri'] : '';
-        unset($args['readonly'], $args['mcp_type'], $args['uri']);
+        unset($args['readonly'], $args['idempotent'], $args['destructive'], $args['openWorldHint'], $args['mcp_type'], $args['uri']);
         if (!in_array($mcp_type, array('tool', 'resource', 'prompt'), true)) {
             $mcp_type = 'tool';
         }
@@ -361,8 +388,9 @@ class AISEO_Abilities {
             ),
             'annotations' => array(
                 'readonly' => $readonly,
-                'destructive' => false,
-                'idempotent' => $readonly,
+                'idempotent' => $idempotent,
+                'destructive' => $destructive,
+                'openWorldHint' => $open_world,
             ),
         );
         if ($uri !== '') {
@@ -438,6 +466,19 @@ class AISEO_Abilities {
                 'mcp_adapter' => $bool,
                 'mcp_endpoint' => $url,
                 'wp_ai_client' => $bool,
+                'agent_readiness' => array(
+                    'type' => 'object',
+                    'additionalProperties' => false,
+                    'properties' => array(
+                        'llms_txt' => $bool,
+                        'llms_full_txt' => $bool,
+                        'link_headers' => $bool,
+                        'markdown_twins' => $bool,
+                        'accept_markdown' => $bool,
+                        'mcp_server_card' => $bool,
+                        'content_signal' => $bool,
+                    ),
+                ),
             ),
         );
     }
@@ -491,6 +532,24 @@ class AISEO_Abilities {
             return !in_array(get_option($option, $default), array(false, 0, '0', ''), true);
         };
         $gsc_connected = class_exists('AISEO_Search_Console') && (new AISEO_Search_Console())->is_connected();
+        $llms_on = $feature_on('aiseo_enable_llms');
+        $llms_full_on = $llms_on && $feature_on('aiseo_enable_llms_full', '0');
+        $agent_defaults = array(
+            'link_headers' => '1',
+            'markdown_twins' => '0',
+            'accept_markdown' => '0',
+            'mcp_server_card' => '0',
+            'content_signal' => '0',
+        );
+        if (class_exists('AISEO_Agent_Discovery') && method_exists('AISEO_Agent_Discovery', 'get_settings')) {
+            $agent_settings = wp_parse_args(AISEO_Agent_Discovery::get_settings(), $agent_defaults);
+        } else {
+            $raw_agent = get_option('aiseo_agent_settings', array());
+            $agent_settings = wp_parse_args(is_array($raw_agent) ? $raw_agent : array(), $agent_defaults);
+        }
+        $agent_on = static function ($key) use ($agent_settings) {
+            return isset($agent_settings[$key]) && !in_array($agent_settings[$key], array(false, 0, '0', ''), true);
+        };
         return array(
             'site_url' => home_url('/'),
             'blog_public' => get_option('blog_public') !== '0',
@@ -499,9 +558,9 @@ class AISEO_Abilities {
             'schema_aggregation_url' => home_url('/aiseo-schema.json'),
             'sitemap' => $feature_on('aiseo_enable_sitemap'),
             'sitemap_url' => home_url('/sitemap_index.xml'),
-            'llms_txt' => $feature_on('aiseo_enable_llms'),
+            'llms_txt' => $llms_on,
             'llms_txt_url' => home_url('/llms.txt'),
-            'llms_full' => $feature_on('aiseo_enable_llms') && $feature_on('aiseo_enable_llms_full', '0'),
+            'llms_full' => $llms_full_on,
             'indexnow' => $feature_on('aiseo_enable_indexnow'),
             'social_tags' => $feature_on('aiseo_enable_social_tags'),
             'search_console_connected' => $gsc_connected,
@@ -509,6 +568,15 @@ class AISEO_Abilities {
             'mcp_adapter' => self::adapter_is_active(),
             'mcp_endpoint' => self::adapter_is_active() ? self::adapter_endpoint() : '',
             'wp_ai_client' => class_exists('AISEO_WP_AI') && AISEO_WP_AI::is_ready(),
+            'agent_readiness' => array(
+                'llms_txt' => $llms_on,
+                'llms_full_txt' => $llms_full_on,
+                'link_headers' => $agent_on('link_headers'),
+                'markdown_twins' => $agent_on('markdown_twins'),
+                'accept_markdown' => $agent_on('accept_markdown'),
+                'mcp_server_card' => $agent_on('mcp_server_card'),
+                'content_signal' => $agent_on('content_signal'),
+            ),
         );
     }
 
@@ -521,7 +589,7 @@ class AISEO_Abilities {
         $post_id = isset($input['post_id']) ? absint($input['post_id']) : 0;
         $post = $post_id ? get_post($post_id) : null;
         if (!$post instanceof WP_Post) {
-            return new WP_Error('aiseo_post_missing', __('Post not found.', 'aiseo'));
+            return new WP_Error('aiseo_post_missing', __('Post not found.', 'seo-wordpress'));
         }
         $fields = isset($input['fields']) && is_array($input['fields']) ? $input['fields'] : array('title', 'description');
         $fields = array_values(array_intersect($fields, array('title', 'description')));
@@ -586,7 +654,7 @@ class AISEO_Abilities {
         $input = $this->input_array($input);
         $post_type = isset($input['post_type']) ? sanitize_key((string) $input['post_type']) : 'post';
         if ($post_type === '' || !post_type_exists($post_type)) {
-            return new WP_Error('aiseo_post_type', __('Unknown post type.', 'aiseo'));
+            return new WP_Error('aiseo_post_type', __('Unknown post type.', 'seo-wordpress'));
         }
         $limit = isset($input['limit']) ? absint($input['limit']) : 10;
         if ($limit < 1) {
@@ -629,12 +697,15 @@ class AISEO_Abilities {
         $post_id = isset($input['post_id']) ? absint($input['post_id']) : 0;
         $post = $post_id ? get_post($post_id) : null;
         if (!$post instanceof WP_Post) {
-            return new WP_Error('aiseo_post_missing', __('Post not found.', 'aiseo'));
+            return new WP_Error('aiseo_post_missing', __('Post not found.', 'seo-wordpress'));
         }
         $title = get_post_meta($post_id, '_aiseo_meta_title', true);
         $description = get_post_meta($post_id, '_aiseo_meta_description', true);
         $keyword = get_post_meta($post_id, '_aiseo_focus_keyword', true);
-        $canonical = get_post_meta($post_id, '_aiseo_canonical', true);
+        $canonical = get_post_meta($post_id, '_aiseo_canonical_url', true);
+        if (!is_string($canonical) || $canonical === '') {
+            $canonical = get_post_meta($post_id, '_aiseo_canonical', true);
+        }
         $edit_url = get_edit_post_link($post_id, 'raw');
         $permalink = get_permalink($post_id);
         return array(
@@ -658,7 +729,7 @@ class AISEO_Abilities {
         $input = $this->input_array($input);
         $post_id = isset($input['post_id']) ? absint($input['post_id']) : 0;
         if (!$post_id || !get_post($post_id)) {
-            return new WP_Error('aiseo_post_missing', __('Post not found.', 'aiseo'));
+            return new WP_Error('aiseo_post_missing', __('Post not found.', 'seo-wordpress'));
         }
         if (array_key_exists('title', $input)) {
             $title = sanitize_text_field((string) $input['title']);
@@ -706,12 +777,12 @@ class AISEO_Abilities {
         $input = $this->input_array($input);
         $url = isset($input['url']) ? esc_url_raw((string) $input['url']) : '';
         if ($url === '') {
-            return new WP_Error('aiseo_indexnow_invalid', __('A URL is required.', 'aiseo'));
+            return new WP_Error('aiseo_indexnow_invalid', __('A URL is required.', 'seo-wordpress'));
         }
         $site_host = wp_parse_url(home_url(), PHP_URL_HOST);
         $url_host = wp_parse_url($url, PHP_URL_HOST);
         if (!$site_host || !$url_host || strtolower((string) $site_host) !== strtolower((string) $url_host)) {
-            return new WP_Error('aiseo_indexnow_host', __('The URL must belong to this site.', 'aiseo'));
+            return new WP_Error('aiseo_indexnow_host', __('The URL must belong to this site.', 'seo-wordpress'));
         }
         $indexnow = new AISEO_IndexNow();
         $result = $indexnow->submit_url($url);

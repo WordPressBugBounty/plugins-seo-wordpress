@@ -61,15 +61,25 @@ class AISEO_Search_Console {
     }
 
     /**
-     * Totals from Google Search Analytics, or a WP_Error.
+     * Return cached Search Analytics summary without triggering remote HTTP calls.
      *
-     * @return array|WP_Error
+     * @return array|null
      */
-    public function summary() {
+    public function get_cached_summary() {
         $cached = get_transient(self::TRANSIENT);
         if (is_array($cached) && isset($cached['clicks'], $cached['impressions'], $cached['queries'], $cached['pages'])) {
             return $cached;
         }
+        return null;
+    }
+
+    /**
+     * Fetch fresh Search Analytics from Google and update the transient cache.
+     *
+     * @return array|WP_Error
+     */
+    public function refresh() {
+        delete_transient(self::TRANSIENT);
         $fetched = $this->fetch_summary();
         if (is_wp_error($fetched)) {
             return $fetched;
@@ -79,11 +89,38 @@ class AISEO_Search_Console {
     }
 
     /**
+     * Totals from Google Search Analytics, or a WP_Error.
+     *
+     * Defaults to returning cached transient data without blocking HTML renders
+     * on synchronous remote API calls. Pass $allow_remote = true (or call
+     * refresh()) for explicit refresh / AJAX / cron sync.
+     *
+     * @param bool $allow_remote Whether to make synchronous remote API calls on cache miss.
+     * @return array|WP_Error
+     */
+    public function summary($allow_remote = false) {
+        $cached = $this->get_cached_summary();
+        if ($cached !== null) {
+            return $cached;
+        }
+        if (!$allow_remote) {
+            if ($this->is_connected() && !wp_next_scheduled('aiseo_gsc_refresh_cache')) {
+                wp_schedule_single_event(time() + 5, 'aiseo_gsc_refresh_cache');
+            }
+            return new WP_Error(
+                'aiseo_gsc_not_cached',
+                __('Search Console metrics are syncing in the background. Click Refresh to fetch now.', 'seo-wordpress')
+            );
+        }
+        return $this->refresh();
+    }
+
+    /**
      * Start OAuth.
      */
     public function handle_connect() {
         if (!current_user_can('manage_options')) {
-            wp_die(esc_html__('Permission denied.', 'aiseo'));
+            wp_die(esc_html__('Permission denied.', 'seo-wordpress'));
         }
         check_admin_referer('aiseo_gsc_connect');
         $client_id = $this->client_id();
@@ -114,8 +151,9 @@ class AISEO_Search_Console {
      */
     public function handle_callback() {
         if (!current_user_can('manage_options')) {
-            wp_die(esc_html__('Permission denied.', 'aiseo'));
+            wp_die(esc_html__('Permission denied.', 'seo-wordpress'));
         }
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- OAuth2 callback verified via per-user cryptographic state transient below.
         $state = isset($_GET['state']) ? sanitize_text_field(wp_unslash($_GET['state'])) : '';
         $expected = get_transient('aiseo_gsc_oauth_state_' . get_current_user_id());
         delete_transient('aiseo_gsc_oauth_state_' . get_current_user_id());
@@ -123,10 +161,12 @@ class AISEO_Search_Console {
             wp_safe_redirect(admin_url('admin.php?page=aiseo&tab=settings&aiseo_gsc=bad_state'));
             exit;
         }
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- OAuth2 state verified above.
         if (!empty($_GET['error'])) {
             wp_safe_redirect(admin_url('admin.php?page=aiseo&tab=settings&aiseo_gsc=denied'));
             exit;
         }
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- OAuth2 state verified above.
         $code = isset($_GET['code']) ? sanitize_text_field(wp_unslash($_GET['code'])) : '';
         if ($code === '') {
             wp_safe_redirect(admin_url('admin.php?page=aiseo&tab=settings&aiseo_gsc=missing_code'));
@@ -169,7 +209,7 @@ class AISEO_Search_Console {
      */
     public function handle_disconnect() {
         if (!current_user_can('manage_options')) {
-            wp_die(esc_html__('Permission denied.', 'aiseo'));
+            wp_die(esc_html__('Permission denied.', 'seo-wordpress'));
         }
         check_admin_referer('aiseo_gsc_disconnect');
         delete_option('aiseo_gsc_refresh_token');
@@ -180,15 +220,19 @@ class AISEO_Search_Console {
     }
 
     /**
-     * Clear cached Search Analytics.
+     * Refresh cached Search Analytics and redirect back to the originating page.
      */
     public function handle_refresh() {
         if (!current_user_can('manage_options')) {
-            wp_die(esc_html__('Permission denied.', 'aiseo'));
+            wp_die(esc_html__('Permission denied.', 'seo-wordpress'));
         }
         check_admin_referer('aiseo_gsc_refresh');
-        delete_transient(self::TRANSIENT);
-        wp_safe_redirect(admin_url('admin.php?page=aiseo&aiseo_gsc=refreshed'));
+        $this->refresh();
+        $default_redirect = admin_url('admin.php?page=aiseo&tab=monitoring');
+        $referer = wp_get_referer();
+        $redirect = $referer ? wp_validate_redirect($referer, $default_redirect) : $default_redirect;
+        $redirect = add_query_arg('aiseo_gsc', 'refreshed', remove_query_arg('aiseo_gsc', $redirect));
+        wp_safe_redirect($redirect);
         exit;
     }
 
@@ -197,7 +241,7 @@ class AISEO_Search_Console {
      */
     private function fetch_summary() {
         if (!$this->is_connected()) {
-            return new WP_Error('aiseo_gsc_disconnected', __('Google Search Console is not connected.', 'aiseo'));
+            return new WP_Error('aiseo_gsc_disconnected', __('Google Search Console is not connected.', 'seo-wordpress'));
         }
         $access = $this->access_token();
         if (is_wp_error($access)) {
@@ -266,7 +310,7 @@ class AISEO_Search_Console {
         $code = wp_remote_retrieve_response_code($response);
         $decoded = json_decode(wp_remote_retrieve_body($response), true);
         if ($code < 200 || $code >= 300 || !is_array($decoded)) {
-            $message = isset($decoded['error']['message']) ? $decoded['error']['message'] : __('Google Search Console did not return analytics.', 'aiseo');
+            $message = isset($decoded['error']['message']) ? $decoded['error']['message'] : __('Google Search Console did not return analytics.', 'seo-wordpress');
             return new WP_Error('aiseo_gsc_api', sanitize_text_field($message));
         }
         return isset($decoded['rows']) && is_array($decoded['rows']) ? $decoded['rows'] : array();
@@ -329,7 +373,7 @@ class AISEO_Search_Console {
         }
         $refresh = $this->refresh_token();
         if ($refresh === '') {
-            return new WP_Error('aiseo_gsc_disconnected', __('Google Search Console is not connected.', 'aiseo'));
+            return new WP_Error('aiseo_gsc_disconnected', __('Google Search Console is not connected.', 'seo-wordpress'));
         }
         $response = wp_remote_post(
             'https://oauth2.googleapis.com/token',
@@ -348,7 +392,7 @@ class AISEO_Search_Console {
         }
         $body = json_decode(wp_remote_retrieve_body($response), true);
         if (!is_array($body) || empty($body['access_token'])) {
-            return new WP_Error('aiseo_gsc_refresh', __('Could not refresh the Search Console token.', 'aiseo'));
+            return new WP_Error('aiseo_gsc_refresh', __('Could not refresh the Search Console token.', 'seo-wordpress'));
         }
         $token = sanitize_text_field($body['access_token']);
         $expires = isset($body['expires_in']) ? absint($body['expires_in']) : 3500;

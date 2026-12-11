@@ -36,7 +36,7 @@ class AISEO_Post_Creator {
     public function create_post($args) {
         // Validate required arguments
         if (empty($args['topic']) && empty($args['title'])) {
-            return new WP_Error('missing_topic', __('Topic or title is required', 'aiseo'));
+            return new WP_Error('missing_topic', __('Topic or title is required', 'seo-wordpress'));
         }
         
         // Parse arguments with defaults
@@ -59,12 +59,12 @@ class AISEO_Post_Creator {
         $post_type = sanitize_key($args['post_type']);
         $post_type_object = get_post_type_object($post_type);
         if (!$post_type_object || empty($post_type_object->cap->create_posts) || !current_user_can($post_type_object->cap->create_posts)) {
-            return new WP_Error('rest_cannot_create', __('You are not allowed to create this type of post.', 'aiseo'));
+            return new WP_Error('rest_cannot_create', __('You are not allowed to create this type of post.', 'seo-wordpress'));
         }
 
         $current_user_id = get_current_user_id();
         if (!$current_user_id) {
-            return new WP_Error('rest_forbidden', __('You must be logged in to create a post.', 'aiseo'));
+            return new WP_Error('rest_forbidden', __('You must be logged in to create a post.', 'seo-wordpress'));
         }
 
         $requested_author = absint($args['post_author']);
@@ -73,11 +73,11 @@ class AISEO_Post_Creator {
         }
 
         $post_status = sanitize_key($args['post_status']);
-        if ($post_status === 'publish' && !current_user_can($post_type_object->cap->publish_posts)) {
-            return new WP_Error('rest_cannot_publish', __('You are not allowed to publish posts.', 'aiseo'));
-        }
         if (!in_array($post_status, array('draft', 'pending', 'publish', 'private', 'future'), true)) {
             $post_status = 'draft';
+        }
+        if (in_array($post_status, array('publish', 'future', 'private'), true) && !current_user_can($post_type_object->cap->publish_posts)) {
+            return new WP_Error('rest_cannot_publish', __('You are not allowed to publish posts.', 'seo-wordpress'), array('status' => 403));
         }
 
         $args['post_type'] = $post_type;
@@ -153,6 +153,8 @@ class AISEO_Post_Creator {
         // Mark as AI-generated
         update_post_meta($post_id, '_aiseo_ai_generated_post', true);
         update_post_meta($post_id, '_aiseo_generation_timestamp', current_time('mysql'));
+        wp_cache_delete('aiseo_post_creator_stats', 'aiseo');
+        wp_cache_delete('aiseo_post_creator_stats_u' . absint($args['post_author']), 'aiseo');
         
         AISEO_Helpers::log('INFO', 'post_creator', 'Post created successfully', array(
             'post_id' => $post_id,
@@ -526,10 +528,22 @@ class AISEO_Post_Creator {
     /**
      * Get post creation statistics
      *
+     * @param int $author_id Optional author ID to scope results (enforced automatically for users without edit_others_posts).
      * @return array Statistics
      */
-    public function get_statistics() {
+    public function get_statistics($author_id = 0) {
         global $wpdb;
+
+        $author_id = absint($author_id);
+        if (!current_user_can('edit_others_posts')) {
+            $author_id = get_current_user_id();
+        }
+
+        $cache_key = $author_id > 0 ? 'aiseo_post_creator_stats_u' . $author_id : 'aiseo_post_creator_stats';
+        $cached = wp_cache_get($cache_key, 'aiseo');
+        if (is_array($cached)) {
+            return $cached;
+        }
         
         $stats = array(
             'total_ai_posts' => 0,
@@ -538,57 +552,133 @@ class AISEO_Post_Creator {
             'recent_posts' => array(),
         );
         
-        // Get total AI-generated posts
-        $stats['total_ai_posts'] = $wpdb->get_var(
-            "SELECT COUNT(*) FROM {$wpdb->postmeta} WHERE meta_key = '_aiseo_ai_generated_post' AND meta_value = '1'"
-        );
-        
-        // Get posts by status
-        $status_query = $wpdb->get_results(
-            "SELECT p.post_status, COUNT(*) as count 
-             FROM {$wpdb->posts} p
-             INNER JOIN {$wpdb->postmeta} pm ON p.ID = pm.post_id
-             WHERE pm.meta_key = '_aiseo_ai_generated_post' AND pm.meta_value = '1'
-             GROUP BY p.post_status"
-        );
-        
-        foreach ($status_query as $row) {
-            $stats['posts_by_status'][$row->post_status] = (int) $row->count;
-        }
-        
-        // Get posts by type
-        $type_query = $wpdb->get_results(
-            "SELECT p.post_type, COUNT(*) as count 
-             FROM {$wpdb->posts} p
-             INNER JOIN {$wpdb->postmeta} pm ON p.ID = pm.post_id
-             WHERE pm.meta_key = '_aiseo_ai_generated_post' AND pm.meta_value = '1'
-             GROUP BY p.post_type"
-        );
-        
-        foreach ($type_query as $row) {
-            $stats['posts_by_type'][$row->post_type] = (int) $row->count;
-        }
-        
-        // Get recent posts
-        $recent_posts = $wpdb->get_results(
-            "SELECT p.ID, p.post_title, p.post_status, p.post_type, pm.meta_value as created_at
-             FROM {$wpdb->posts} p
-             INNER JOIN {$wpdb->postmeta} pm ON p.ID = pm.post_id
-             WHERE pm.meta_key = '_aiseo_generation_timestamp'
-             ORDER BY pm.meta_value DESC
-             LIMIT 10"
-        );
-        
-        foreach ($recent_posts as $post) {
-            $stats['recent_posts'][] = array(
-                'id' => (int) $post->ID,
-                'title' => $post->post_title,
-                'status' => $post->post_status,
-                'type' => $post->post_type,
-                'created_at' => $post->created_at,
-                'url' => get_permalink($post->ID),
+        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Cached below via wp_cache_set(); aggregate queries on postmeta.
+        if ($author_id > 0) {
+            $stats['total_ai_posts'] = (int) $wpdb->get_var(
+                $wpdb->prepare(
+                    "SELECT COUNT(*)
+                     FROM {$wpdb->posts} p
+                     INNER JOIN {$wpdb->postmeta} pm ON p.ID = pm.post_id
+                     WHERE pm.meta_key = %s AND pm.meta_value = %s AND p.post_author = %d",
+                    '_aiseo_ai_generated_post',
+                    '1',
+                    $author_id
+                )
+            );
+
+            $status_query = $wpdb->get_results(
+                $wpdb->prepare(
+                    "SELECT p.post_status, COUNT(*) as count
+                     FROM {$wpdb->posts} p
+                     INNER JOIN {$wpdb->postmeta} pm ON p.ID = pm.post_id
+                     WHERE pm.meta_key = %s AND pm.meta_value = %s AND p.post_author = %d
+                     GROUP BY p.post_status",
+                    '_aiseo_ai_generated_post',
+                    '1',
+                    $author_id
+                )
+            );
+
+            $type_query = $wpdb->get_results(
+                $wpdb->prepare(
+                    "SELECT p.post_type, COUNT(*) as count
+                     FROM {$wpdb->posts} p
+                     INNER JOIN {$wpdb->postmeta} pm ON p.ID = pm.post_id
+                     WHERE pm.meta_key = %s AND pm.meta_value = %s AND p.post_author = %d
+                     GROUP BY p.post_type",
+                    '_aiseo_ai_generated_post',
+                    '1',
+                    $author_id
+                )
+            );
+
+            $recent_posts = $wpdb->get_results(
+                $wpdb->prepare(
+                    "SELECT p.ID, p.post_title, p.post_status, p.post_type, pm.meta_value as created_at
+                     FROM {$wpdb->posts} p
+                     INNER JOIN {$wpdb->postmeta} pm ON p.ID = pm.post_id
+                     WHERE pm.meta_key = %s AND p.post_author = %d
+                     ORDER BY pm.meta_value DESC
+                     LIMIT %d",
+                    '_aiseo_generation_timestamp',
+                    $author_id,
+                    10
+                )
+            );
+        } else {
+            $stats['total_ai_posts'] = (int) $wpdb->get_var(
+                $wpdb->prepare(
+                    "SELECT COUNT(*) FROM {$wpdb->postmeta} WHERE meta_key = %s AND meta_value = %s",
+                    '_aiseo_ai_generated_post',
+                    '1'
+                )
+            );
+
+            $status_query = $wpdb->get_results(
+                $wpdb->prepare(
+                    "SELECT p.post_status, COUNT(*) as count
+                     FROM {$wpdb->posts} p
+                     INNER JOIN {$wpdb->postmeta} pm ON p.ID = pm.post_id
+                     WHERE pm.meta_key = %s AND pm.meta_value = %s
+                     GROUP BY p.post_status",
+                    '_aiseo_ai_generated_post',
+                    '1'
+                )
+            );
+
+            $type_query = $wpdb->get_results(
+                $wpdb->prepare(
+                    "SELECT p.post_type, COUNT(*) as count
+                     FROM {$wpdb->posts} p
+                     INNER JOIN {$wpdb->postmeta} pm ON p.ID = pm.post_id
+                     WHERE pm.meta_key = %s AND pm.meta_value = %s
+                     GROUP BY p.post_type",
+                    '_aiseo_ai_generated_post',
+                    '1'
+                )
+            );
+
+            $recent_posts = $wpdb->get_results(
+                $wpdb->prepare(
+                    "SELECT p.ID, p.post_title, p.post_status, p.post_type, pm.meta_value as created_at
+                     FROM {$wpdb->posts} p
+                     INNER JOIN {$wpdb->postmeta} pm ON p.ID = pm.post_id
+                     WHERE pm.meta_key = %s
+                     ORDER BY pm.meta_value DESC
+                     LIMIT %d",
+                    '_aiseo_generation_timestamp',
+                    10
+                )
             );
         }
+        // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+        
+        if (is_array($status_query)) {
+            foreach ($status_query as $row) {
+                $stats['posts_by_status'][$row->post_status] = (int) $row->count;
+            }
+        }
+        
+        if (is_array($type_query)) {
+            foreach ($type_query as $row) {
+                $stats['posts_by_type'][$row->post_type] = (int) $row->count;
+            }
+        }
+        
+        if (is_array($recent_posts)) {
+            foreach ($recent_posts as $post) {
+                $stats['recent_posts'][] = array(
+                    'id' => (int) $post->ID,
+                    'title' => $post->post_title,
+                    'status' => $post->post_status,
+                    'type' => $post->post_type,
+                    'created_at' => $post->created_at,
+                    'url' => get_permalink($post->ID),
+                );
+            }
+        }
+
+        wp_cache_set($cache_key, $stats, 'aiseo', 5 * MINUTE_IN_SECONDS);
         
         return $stats;
     }

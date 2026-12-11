@@ -26,17 +26,14 @@ class AISEO_Sitemap {
     const CACHE_DURATION = 43200;
     
     public function init() {
-        if (!$this->is_enabled()) {
-            return;
-        }
-        // Disable WordPress core sitemaps (we're replacing them)
-        add_filter('wp_sitemaps_enabled', '__return_false');
+        // Hook unconditionally so toggling aiseo_enable_sitemap 0->1 or 1->0 flushes cleanly on first save.
+        add_filter('wp_sitemaps_enabled', array($this, 'filter_wp_sitemaps_enabled'));
         
         // Prevent trailing slash redirect for sitemap URLs
         add_filter('redirect_canonical', array($this, 'prevent_sitemap_redirect'), 10, 2);
         
-        // Add rewrite rules for sitemap
-        add_action('init', array($this, 'add_rewrite_rules'));
+        // Register query vars and rewrite rules unconditionally (checked inside register_rewrite_rules).
+        $this->add_rewrite_rules();
         
         // Handle sitemap requests
         add_action('template_redirect', array($this, 'handle_sitemap_request'));
@@ -47,6 +44,16 @@ class AISEO_Sitemap {
         
         // Add sitemap to robots.txt
         add_filter('robots_txt', array($this, 'add_sitemap_to_robots'), 10, 2);
+    }
+
+    /**
+     * Disable WordPress core sitemaps when AISEO XML sitemaps are enabled.
+     *
+     * @param bool $enabled Current WP sitemaps status.
+     * @return bool
+     */
+    public function filter_wp_sitemaps_enabled($enabled) {
+        return $this->is_enabled() ? false : $enabled;
     }
 
     /**
@@ -83,6 +90,9 @@ class AISEO_Sitemap {
      * @return array
      */
     public function register_rewrite_rules($rules) {
+        if (!$this->is_enabled()) {
+            return $rules;
+        }
         $new_rules = array(
             '^sitemap_index\.xml$' => 'index.php?aiseo_sitemap=index',
             '^post-sitemap\.xml$' => 'index.php?aiseo_sitemap=posts-post-1',
@@ -106,9 +116,6 @@ class AISEO_Sitemap {
      * Handle sitemap requests
      */
     public function handle_sitemap_request() {
-        if (!$this->is_enabled()) {
-            return;
-        }
         $sitemap = $this->sitemap_var_from_request();
         if ($sitemap === '') {
             $query_sitemap = get_query_var('aiseo_sitemap');
@@ -116,6 +123,9 @@ class AISEO_Sitemap {
         }
         
         if ($sitemap === '') {
+            return;
+        }
+        if (!$this->is_enabled()) {
             return;
         }
 
@@ -166,7 +176,7 @@ class AISEO_Sitemap {
      * @return string Sitemap query value, or an empty string.
      */
     private function sitemap_var_from_request() {
-        $requested = isset($_SERVER['REQUEST_URI']) ? wp_unslash($_SERVER['REQUEST_URI']) : '';
+        $requested = isset($_SERVER['REQUEST_URI']) ? esc_url_raw(wp_unslash($_SERVER['REQUEST_URI'])) : '';
         $path = wp_parse_url($requested, PHP_URL_PATH);
         $path = trim((string) $path, '/');
 
@@ -546,6 +556,7 @@ class AISEO_Sitemap {
             'posts_per_page' => 1,
             'orderby' => 'modified',
             'order' => 'DESC',
+            // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_tax_query -- Cached sitemap lastmod lookup for a single taxonomy term.
             'tax_query' => array(
                 array(
                     'taxonomy' => $taxonomy,
@@ -619,6 +630,7 @@ class AISEO_Sitemap {
                         continue;
                     }
                     $lastmod = $this->latest_modified_gmt(array(
+                        // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_tax_query -- Cached taxonomy sitemap generation.
                         'tax_query' => array(
                             array(
                                 'taxonomy' => $term->taxonomy,
@@ -896,19 +908,17 @@ class AISEO_Sitemap {
             ),
         );
 
+        $exclude = array();
         if ($post_type === 'page' && function_exists('wc_get_page_id')) {
-            $exclude = array();
             foreach (array('cart', 'checkout', 'myaccount') as $wc_page) {
                 $page_id = wc_get_page_id($wc_page);
                 if ($page_id > 0) {
-                    $exclude[] = $page_id;
+                    $exclude[(int) $page_id] = true;
                 }
-            }
-            if ($exclude) {
-                $args['post__not_in'] = $exclude;
             }
         }
         if ($post_type === 'product' && taxonomy_exists('product_visibility')) {
+            // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_tax_query -- Cached WooCommerce product sitemap visibility filter.
             $args['tax_query'] = array(
                 array(
                     'taxonomy' => 'product_visibility',
@@ -920,6 +930,12 @@ class AISEO_Sitemap {
         }
         
         $query = new WP_Query($args);
+        if (!empty($exclude) && !empty($query->posts)) {
+            return array_values(array_filter($query->posts, function ($item) use ($exclude) {
+                $item_id = is_object($item) ? (int) $item->ID : (int) $item;
+                return !isset($exclude[$item_id]);
+            }));
+        }
         
         return $query->posts;
     }
@@ -1103,12 +1119,17 @@ class AISEO_Sitemap {
      * @return array
      */
     public function get_populated_post_types() {
+        $cached = get_transient('aiseo_sitemap_populated_types');
+        if (is_array($cached)) {
+            return $cached;
+        }
         $types = array();
         foreach ($this->get_enabled_post_types() as $post_type) {
             if ($this->get_post_type_lastmod($post_type)) {
                 $types[] = $post_type;
             }
         }
+        set_transient('aiseo_sitemap_populated_types', $types, 15 * MINUTE_IN_SECONDS);
         return $types;
     }
     
@@ -1126,6 +1147,9 @@ class AISEO_Sitemap {
             'orderby' => 'modified',
             'order' => 'DESC',
             'fields' => 'ids',
+            'no_found_rows' => true,
+            'update_post_meta_cache' => false,
+            'update_post_term_cache' => false,
         );
         
         $query = new WP_Query($args);
@@ -1152,6 +1176,7 @@ class AISEO_Sitemap {
             delete_transient(self::CACHE_KEY . '_tax_' . $taxonomy . '_1');
         }
         delete_transient(self::CACHE_KEY . '_users_1');
+        delete_transient('aiseo_sitemap_populated_types');
     }
     
     /**
@@ -1165,8 +1190,10 @@ class AISEO_Sitemap {
         // Check if this is a sitemap request
         if (strpos($requested_url, 'wp-sitemap') !== false || 
             strpos($requested_url, 'sitemap') !== false && strpos($requested_url, '.xml') !== false) {
-            // Prevent redirect
-            return false;
+            if ($this->is_enabled()) {
+                // Prevent redirect
+                return false;
+            }
         }
         
         return $redirect_url;
@@ -1180,7 +1207,7 @@ class AISEO_Sitemap {
      * @return string Modified output
      */
     public function add_sitemap_to_robots($output, $public) {
-        if ($public) {
+        if ($public && $this->is_enabled()) {
             $output .= "\n# AISEO Sitemap\n";
             // Use old-style URL as primary for migration compatibility
             $output .= "Sitemap: " . home_url('/sitemap_index.xml') . "\n";

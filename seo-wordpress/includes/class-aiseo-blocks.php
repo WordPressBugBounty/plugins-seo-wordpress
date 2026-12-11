@@ -26,18 +26,18 @@ class AISEO_Blocks {
         if (!function_exists('register_block_type')) {
             return;
         }
-        register_block_type('aiseo/faq', array(
-            'api_version' => 2,
-            'title' => __('AISEO FAQ', 'aiseo'),
-            'description' => __('Questions and answers that Praison AI SEO can mark up as FAQ schema.', 'aiseo'),
-            'category' => 'widgets',
-            'icon' => 'editor-help',
-            'attributes' => array(
-                'questions' => array(
-                    'type' => 'array',
-                    'default' => array(),
-                ),
-            ),
+        wp_register_script(
+            'aiseo-faq-block',
+            AISEO_PLUGIN_URL . 'admin/js/aiseo-faq-block.js',
+            array('wp-blocks', 'wp-element', 'wp-block-editor', 'wp-components', 'wp-i18n'),
+            AISEO_VERSION,
+            true
+        );
+        if (function_exists('wp_set_script_translations')) {
+            wp_set_script_translations('aiseo-faq-block', 'seo-wordpress');
+        }
+        register_block_type(AISEO_PLUGIN_DIR . 'blocks/faq', array(
+            'editor_script' => 'aiseo-faq-block',
             'render_callback' => array($this, 'render_faq'),
         ));
     }
@@ -53,15 +53,18 @@ class AISEO_Blocks {
             AISEO_VERSION,
             true
         );
+        if (function_exists('wp_set_script_translations')) {
+            wp_set_script_translations('aiseo-faq-block', 'seo-wordpress');
+        }
         wp_localize_script('aiseo-faq-block', 'aiseoFaqBlock', array(
             'i18n' => array(
-                'title' => __('AISEO FAQ', 'aiseo'),
-                'description' => __('Questions and answers for FAQ schema.', 'aiseo'),
-                'question' => __('Question', 'aiseo'),
-                'answer' => __('Answer', 'aiseo'),
-                'add' => __('Add question', 'aiseo'),
-                'remove' => __('Remove', 'aiseo'),
-                'empty' => __('Add a question to show an FAQ on this page.', 'aiseo'),
+                'title' => __('AISEO FAQ', 'seo-wordpress'),
+                'description' => __('Questions and answers for FAQ schema.', 'seo-wordpress'),
+                'question' => __('Question', 'seo-wordpress'),
+                'answer' => __('Answer', 'seo-wordpress'),
+                'add' => __('Add question', 'seo-wordpress'),
+                'remove' => __('Remove', 'seo-wordpress'),
+                'empty' => __('Add a question to show an FAQ on this page.', 'seo-wordpress'),
             ),
         ));
     }
