@@ -196,7 +196,11 @@ class AISEO_Title_Templates {
         }
         $templates = $this->get_templates();
         $key = ($post->post_type === 'page') ? 'page_description' : 'post_description';
-        $excerpt = (is_string($post->post_excerpt) && $post->post_excerpt !== '') ? $post->post_excerpt : wp_strip_all_tags((string) $post->post_content);
+        $content = AISEO_Helpers::strip_shortcodes_and_tags((string) $post->post_content);
+        $excerpt = AISEO_Helpers::strip_shortcodes_and_tags((string) $post->post_excerpt);
+        if ($excerpt === '') {
+            $excerpt = $content;
+        }
         if (trim($excerpt) === '' && strpos($templates[$key], '%excerpt%') !== false) {
             $excerpt = $this->bricks_text($post->ID);
         }
@@ -206,7 +210,7 @@ class AISEO_Title_Templates {
             $templates,
             array(
                 '%excerpt%' => AISEO_Helpers::truncate_text($excerpt, 160),
-                '%content%' => AISEO_Helpers::truncate_text(wp_strip_all_tags((string) $post->post_content), 160),
+                '%content%' => AISEO_Helpers::truncate_text($content, 160),
             ),
             $post
         );
@@ -241,6 +245,23 @@ class AISEO_Title_Templates {
         return implode(' ', $parts);
     }
 
+    /** Format an author description from public profile data only. */
+    public function format_author_description($author) {
+        if (!$author instanceof WP_User) {
+            return '';
+        }
+        $templates = $this->get_templates();
+        $bio = get_user_meta($author->ID, 'description', true);
+        $bio = is_string($bio) ? wp_strip_all_tags($bio, true) : '';
+        $description = $this->parse_template(
+            $templates['author_description'],
+            array('title' => $author->display_name),
+            $templates,
+            array('%author%' => $author->display_name, '%author_bio%' => $bio)
+        );
+        return $description !== '' ? $description : $bio;
+    }
+
     /**
      * Description format for a category, tag or custom taxonomy archive.
      *
@@ -271,7 +292,7 @@ class AISEO_Title_Templates {
         );
         $parsed = AISEO_Helpers::truncate_text($parsed, 160);
         if ($parsed === '') {
-            $parsed = AISEO_Helpers::truncate_text($term_desc !== '' ? $term_desc : $term->name, 160);
+            $parsed = AISEO_Helpers::truncate_text($term_desc, 160);
         }
         return $parsed;
     }
@@ -461,7 +482,7 @@ class AISEO_Title_Templates {
         } else {
             $title = str_replace(array_keys($replacements), array_values($replacements), $template);
         }
-        if ($page > 1 && strpos($template, '%page%') === false && $replacements['%page%'] !== '') {
+        if ($page > 1 && trim($title) !== '' && strpos($template, '%page%') === false && $replacements['%page%'] !== '') {
             $title .= ' ' . $templates['separator'] . ' ' . $replacements['%page%'];
         }
         

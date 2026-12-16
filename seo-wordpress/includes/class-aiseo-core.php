@@ -128,6 +128,9 @@ class AISEO_Core {
         if (class_exists('AISEO_Agent_Discovery')) {
             $this->agent_discovery = new AISEO_Agent_Discovery();
             $this->agent_discovery->init();
+            if (AISEO_Public_API::enabled()) {
+                (new AISEO_Public_API())->init();
+            }
         }
 
         $this->indexnow = new AISEO_IndexNow();
@@ -181,6 +184,12 @@ class AISEO_Core {
      * Register WordPress hooks
      */
     private function init_hooks() {
+        AISEO_Editorial_History::init();
+        AISEO_Local_Stores::init();
+        AISEO_Link_Repairs::init();
+        (new AISEO_Visibility())->init();
+        (new AISEO_Rank_Monitor())->init();
+
         // Register REST API routes lazily on rest_api_init.
         add_action('rest_api_init', array($this, 'register_rest_routes'));
 

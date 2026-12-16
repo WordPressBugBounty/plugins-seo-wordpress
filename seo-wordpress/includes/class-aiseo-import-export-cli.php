@@ -25,7 +25,7 @@ class AISEO_Import_Export_CLI {
      * ## OPTIONS
      *
      * <source>
-     * : Source slug: yoast, rankmath, aioseo, seopress, seo-framework, slim-seo, or smartcrawl.
+     * : Source slug: yoast, rankmath, aioseo, seopress, seo-framework, slim-seo, smartcrawl, or surerank.
      *
      * [--post-type=<type>]
      * : Public post type to import. Defaults to all public types.
@@ -39,11 +39,17 @@ class AISEO_Import_Export_CLI {
      * [--dry-run]
      * : Report planned changes without writing.
      *
+     * [--published-only]
+     * : Import only posts with publish status. Omit term and template switches.
+     *
+     * [--only-fields=<keys>]
+     * : Limit the import to comma-separated mapped post fields, e.g. primary_category,primary_topic.
+     *
      * [--include-terms]
-     * : Include taxonomy metadata for Yoast, Rank Math, and SEOPress.
+     * : Include taxonomy metadata for Yoast, Rank Math, All in One SEO, SEOPress, or SureRank.
      *
      * [--include-templates]
-     * : Include default templates for Yoast, Rank Math, and SEOPress.
+     * : Include default templates for Yoast, Rank Math, All in One SEO, or SEOPress.
      *
      * [--format=<format>]
      * : Format the migration report as table or json.
@@ -56,8 +62,9 @@ class AISEO_Import_Export_CLI {
      */
     public function metadata($args, $assoc_args) {
         $source = sanitize_key($args[0]);
-        if (!in_array($source, AISEO_Import_Export::metadata_sources(), true)) {
-            WP_CLI::error('Choose yoast, rankmath, aioseo, seopress, seo-framework, slim-seo, or smartcrawl.');
+        $sources = AISEO_Import_Export::metadata_sources();
+        if (!in_array($source, $sources, true)) {
+            WP_CLI::error('Choose one of these source slugs: ' . implode(', ', $sources) . '.');
         }
         $result = (new AISEO_Import_Export())->import_from($source, array(
             'post_type' => sanitize_key($assoc_args['post-type'] ?? 'any'),
@@ -65,6 +72,8 @@ class AISEO_Import_Export_CLI {
             'overwrite' => isset($assoc_args['overwrite']),
             'dry_run' => isset($assoc_args['dry-run']),
             'report' => true,
+            'published_only' => isset($assoc_args['published-only']),
+            'only_fields' => isset($assoc_args['only-fields']) ? array_map('trim', explode(',', $assoc_args['only-fields'])) : null,
             'include_terms' => isset($assoc_args['include-terms']),
             'include_templates' => isset($assoc_args['include-templates']),
         ));
@@ -274,7 +283,7 @@ class AISEO_Import_Export_CLI {
      */
     public function yoast($args, $assoc_args) {
         $post_type = isset($assoc_args['post-type']) ? $assoc_args['post-type'] : 'post';
-        $limit = isset($assoc_args['limit']) ? absint($assoc_args['limit']) : -1;
+        $limit = isset($assoc_args['limit']) && (int) $assoc_args['limit'] > 0 ? absint($assoc_args['limit']) : -1;
         $overwrite = isset($assoc_args['overwrite']);
         
         WP_CLI::log('Importing from Yoast SEO...');
