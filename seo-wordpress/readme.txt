@@ -3,7 +3,7 @@ Contributors: MervinPraison
 Tags: seo, ai, schema, sitemap, redirects
 Requires at least: 5.4
 Tested up to: 7.2
-Stable tag: 5.6.0
+Stable tag: 5.6.3
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -16,7 +16,7 @@ Free WordPress SEO tools for content audits, search previews, bulk editing, AI w
 
 Every plugin feature is free, including WooCommerce product schema, redirects, and AI discovery tools. Core SEO works without an AI account. If you want AI writing or image descriptions, connect your own provider. Its usage charges may apply.
 
-**Switching SEO plugins?** Preview and import saved metadata from Yoast SEO, Rank Math, All in One SEO, SEOPress, The SEO Framework, Slim SEO, SmartCrawl, and SureRank. [See the dashboard, editor, and bulk tools in 10 screenshots](https://wordpress.org/plugins/seo-wordpress/#screenshots).
+**Switching SEO plugins?** Preview saved metadata from Yoast SEO, Rank Math, All in One SEO, SEOPress, The SEO Framework, Slim SEO, SmartCrawl, and SureRank. Review proposed changes while the active source continues handling your site’s SEO output in migration standby. [See the dashboard, editor, and migration tools](https://wordpress.org/plugins/seo-wordpress/#screenshots).
 
 = Find the pages worth fixing first =
 
@@ -38,7 +38,7 @@ Every plugin feature is free, including WooCommerce product schema, redirects, a
 * **AI search and agent discovery.** Give AI tools a readable index of your eligible public content at `/llms.txt`, longer excerpts at `/llms-full.txt`, and Markdown versions of individual pages. Set robots.txt rules for individual AI crawlers and publish your preferences for search, AI input, and training.
 * **WooCommerce product SEO.** Sell a shirt in several sizes? Product schema can describe its variants, prices, availability, and GTINs using your WooCommerce data. Add shipping details when you have them. Choose how out-of-stock products are indexed.
 * **XML sitemaps, redirects, and 404 monitoring.** Help crawlers find articles, images, videos, and news. See which old URLs still get traffic and send visitors to the right replacement.
-* **Google Search Console in WordPress.** Compare 28- or 90-day results to see which pages and search queries gained or lost clicks and impressions. Filter by device, country, or page, and save the filtered results as CSV. Check submitted sitemaps, schedule Google index status checks for priority pages, or open **Pages to review** to find pages with high impressions and few clicks.
+* **Google Search Console in WordPress.** Compare 28- or 90-day results to see which pages and search queries gained or lost clicks and impressions. Filter by device, country, or page, and save the filtered results as CSV. Check submitted sitemaps, inspect selected posts once or add them to a recurring watchlist, or open **Pages to review** to find pages with high impressions and few clicks.
 
 = Tools for publishers and content teams =
 
@@ -57,14 +57,16 @@ Every plugin feature is free, including WooCommerce product schema, redirects, a
 * **Sitemaps for people and search engines.** Add a paginated HTML sitemap for visitors, control what goes into XML sitemaps, and use IndexNow to notify participating search engines when you publish changes.
 * **Automatic URL changes.** Send old post and category URLs to their replacements with 301 redirects, or return 410 Gone for removed content. Use regex rules for URL patterns and CSV import or export for larger moves.
 * **Caching for busy sites.** The plugin caches generated XML sitemaps and AI discovery indexes so repeated crawler visits can reuse the same output.
-* **Migration and backups.** Preview what will change, preserve existing destination values, and review skipped fields. Move supported post metadata from eight SEO plugins. Import supported taxonomy fields from Yoast SEO, Rank Math, All in One SEO, SEOPress, and SureRank. Import compatible rules from Redirection JSON or vendor CSV files.
+* **Migration and rollback.** Preview metadata from eight SEO plugins, preserve saved values and apply changes in resumable batches. Use WP-CLI to switch SEO output or reactivate the source on a single site, with an optional private database snapshot before applying metadata.
+* **Large metadata backups.** Download SEO metadata in batches and check an entire JSON file before restoring it. Pause or retry a batch from the open browser tab. Supported browsers can save directly to disk for large sites.
+* **Bring over redirects.** Preview compatible rules from installed Yoast SEO Premium and Redirection data. Keep existing rules and review unsupported matching conditions before applying. CSV and Redirection JSON file imports are also available.
 * **Multilingual sites and teams.** Work with WPML, Polylang, or TranslatePress for translated URLs and language annotations. Assign SEO permissions by role. Use Easy or Advanced Mode to choose which controls you see, and jump to SEO screens from the WordPress Command Palette where available.
 * **Developer and AI integrations.** Use WP-CLI to preview shorter permalinks or the REST API to retrieve a per-post report with readability, link, and image analysis. Expose SEO abilities through the WordPress MCP Adapter or configure a supported AI provider under **Settings → Connectors** on WordPress 7.0 or later.
 * **Optional keyword rank checks.** Connect your own DataForSEO account and confirm a single check in Monitoring, WP-CLI or REST. In Monitoring, you can also authorize a limited series of weekly checks. The history records matching results. DataForSEO charges for each check.
 
 = Get your first result =
 
-* **Starting a site?** Open **AISEO → Setup wizard**, choose **Easy Mode**, and write your homepage search title and description. Visit `/sitemap_index.xml` and follow the posts sitemap to see which URLs it lists.
+* **Starting a site?** Open **AISEO → Setup wizard**, choose **Easy Mode**, and write your homepage search title and description. Visit `/sitemap_index.xml`, then copy and open the posts sitemap URL to see which pages it lists.
 * **Improving an established site?** Open **AISEO → Dashboard → Content Health Audit** and pick a post under **Quick wins — add meta descriptions**. Write a description, check its mobile preview, and update the post. To work through several posts, select them in **Posts → All Posts** and apply **Fill empty SEO descriptions from page text**.
 * **Choosing what to improve next?** Connect Google Search Console and look at your top pages and queries. If a page earns impressions for a relevant query but few clicks, revisit its title and description, then follow its performance over time.
 
@@ -88,7 +90,17 @@ The preview shows how your wording could appear. Search engines choose the title
 
 = Can I bring over metadata from another SEO plugin? =
 
-The importer supports Yoast SEO, Rank Math, All in One SEO, SEOPress, The SEO Framework, Slim SEO, SmartCrawl, and SureRank. Supported fields vary by source. Back up your site first, preview the import in Bulk Operations, and check a few important pages after switching. Use Redirects Manager for compatible redirect exports.
+Back up your site and open **AISEO → Migration**. Choose a source and select **Preview import**. Use **Field report** to review fields that would change, values kept, and items that need attention. Leave overwrite off to protect existing AISEO metadata. Apply the preview in batches, then verify representative URLs after switching the active SEO plugin. [See supported fields and the switching checklist](https://seo.praison.ai/docs/management/migration).
+
+From the command line, run `wp aiseo migrate preflight --user=admin`, then `wp aiseo migrate run yoast --user=admin` for a preview. Substitute your administrator login and source. Add `--apply` only after reviewing the preview. See the [migration guide](https://seo.praison.ai/docs/management/migration) for scope, backups, and switch verification.
+
+= How do I roll back an SEO plugin switch? =
+
+If you switched from WP-CLI, preview with `wp aiseo migrate rollback --user=admin` and add `--apply` when ready. Praison keeps the imported fields and returns public SEO output to the source plugin. A private database snapshot is the recovery point for earlier database values. [See the switching and recovery steps](https://seo.praison.ai/docs/management/migration).
+
+= Does deleting the plugin remove saved SEO data? =
+
+Yes. Deactivate the plugin to pause it. Deleting it invokes WordPress uninstall, which removes Praison AI SEO options, metadata and tables. Download a metadata backup and keep a full database backup before deleting the plugin.
 
 = Can I use the plugin with the Classic Editor or WooCommerce? =
 
@@ -114,8 +126,38 @@ See the [documentation](https://seo.praison.ai/), ask in the [WordPress.org supp
 8. Review several posts together and edit their titles, descriptions, and keywords in the bulk editor.
 9. Write and save alt text beside the image in the WordPress Media Library.
 10. Choose individual crawl cleanup settings, shown here with shortlink removal enabled.
+11. Preview a Yoast SEO migration. Review proposed changes, existing values and flagged fields before applying the import.
+12. See setup detect Yoast SEO and keep its output active while you open the migration preview.
 
 == Changelog ==
+
+= 5.6.3 =
+* Export large SEO backups in browser batches, stream to disk in supported browsers, and validate a complete JSON backup before restoring it.
+* Preview and import supported redirects from Yoast SEO Premium and Redirection without overwriting existing rules.
+* Switch SEO output and roll back to the prior plugin with WP-CLI on a single site. Keep imported metadata and support private database snapshots for data recovery.
+* Migrate supported Yoast homepage formats, public profiles, site identity, and attachment settings. Improve coverage of dynamic title variables.
+* Reduce repeated cache and history writes on bulk import while keeping field undo. Preserve Search Console and rank check schedules on deactivation.
+* Refresh sitemap caches, render title and schema text consistently, and include two migration screenshots in the plugin listing.
+
+= 5.6.2 =
+* Verify private directory permissions and use WordPress filesystem permissions when creating a WP-CLI migration snapshot.
+* Check that the runtime cache API is available before using it during migration. Preserve exclusive creation of paginated backup files.
+
+= 5.6.1 =
+* Preview and apply competitor post metadata in resumable batches. Recover a paused import after reloading its tab, protect existing fields and keep the active source in charge of overlapping SEO output.
+* Optionally save a private database snapshot before applying a migration in WP-CLI.
+* Restore WP-CLI reporting, isolate export commands, and add explicit user checks and migration preflight.
+* Preserve more source fields, including assigned WooCommerce primary categories, social images with local media, and supported author and indexing settings.
+* Preserve existing sitemap addresses and tighten public agent discovery, including noindex and zero-snippet rules. Inspect the HTTP status of the MCP Server Card and Agent Skills index from URL access.
+* Recheck publication status, current permalinks and permissions before sending URLs to Google for manual or scheduled index checks.
+* Run a one-time Google index status check on selected posts or pages. Review each result in Scheduled URL checks without setting up a recurring schedule.
+* Select published posts or pages in WordPress and add them to the Search Console URL Inspection watchlist with one bulk action. Checks run in the background under existing quotas.
+* Keep posts marked 410 (Deleted) out of public Markdown, llms listings, the public posts API and the site-wide schema map. IndexNow can still report a removed URL.
+* Remove URLs with permanent redirects or 410 responses set in the post editor from post, image, video and news XML sitemaps. Temporary redirects preserve eligibility.
+* Keep duplicate URLs out of XML sitemaps when their canonical points elsewhere. Each eligible URL supplies its own timestamps and media entries.
+* Preserve the site-wide search visibility setting and other noindex directives when the internal search-results switch is off.
+* Display XML sitemap indexes and child maps in current browsers using CSS.
+* Use Google News language codes for saved settings and WordPress locales, including Simplified and Traditional Chinese.
 
 = 5.6.0 =
 * Help AI clients find and cite recent public posts with a checksummed Agent Skills guide when the read-only API is enabled.

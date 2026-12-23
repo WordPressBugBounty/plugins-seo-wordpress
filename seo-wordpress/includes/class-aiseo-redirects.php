@@ -165,7 +165,7 @@ class AISEO_Redirects {
      * Redirect the current request when a rule matches.
      */
     public function maybe_redirect() {
-        if (is_admin()) {
+        if (is_admin() || AISEO_Migration_Standby::active()) {
             return;
         }
         if (is_singular()) {
@@ -191,15 +191,12 @@ class AISEO_Redirects {
      * Per-post redirect from the editor Advanced tab.
      */
     public function maybe_redirect_singular() {
-        $post_id = get_queried_object_id();
-        if (!$post_id) {
+        $rule = self::resolve_post_redirect(get_queried_object_id());
+        if (!$rule) {
             return;
         }
-        $type = get_post_meta($post_id, '_aiseo_redirect_type', true);
-        if (!in_array($type, array('301', '302', '307', '308', '410'), true)) {
-            return;
-        }
-        if ($type === '410') {
+        if ($rule['status'] === 410) {
+            $GLOBALS['wp_query']->set_404();
             status_header(410);
             nocache_headers();
             $template = get_query_template('404');
@@ -208,27 +205,50 @@ class AISEO_Redirects {
             }
             exit;
         }
+        wp_safe_redirect($rule['target'], $rule['status']);
+        exit;
+    }
+
+    /**
+     * Resolve a post's editor redirect without sending a response.
+     *
+     * @param int               $post_id   Post ID.
+     * @param string|false|null $permalink Current permalink when already available.
+     * @return array{status: int, target: string}|array
+     */
+    public static function resolve_post_redirect($post_id, $permalink = null) {
+        if (!$post_id) {
+            return array();
+        }
+        $type = get_post_meta($post_id, '_aiseo_redirect_type', true);
+        if (!in_array($type, array('301', '302', '307', '308', '410'), true)) {
+            return array();
+        }
+        if ($type === '410') {
+            return array('status' => 410, 'target' => '');
+        }
         $target = get_post_meta($post_id, '_aiseo_redirect_to', true);
         $target = is_string($target) ? self::sanitize_target($target) : '';
         if ($target === '') {
-            return;
+            return array();
         }
-        if (isset($target[0]) && $target[0] === '/') {
+        if ($target[0] === '/') {
             $target = home_url($target);
         }
-        $current = get_permalink($post_id);
-        if (is_string($current) && untrailingslashit($current) === untrailingslashit($target)) {
-            return;
+        if ($permalink === null) {
+            $permalink = get_permalink($post_id);
         }
-        wp_safe_redirect($target, (int) $type);
-        exit;
+        if (is_string($permalink) && untrailingslashit($permalink) === untrailingslashit($target)) {
+            return array();
+        }
+        return array('status' => (int) $type, 'target' => $target);
     }
 
     /**
      * Record a front-end 404 after redirects have had a chance to run.
      */
     public function maybe_log_404() {
-        if (is_admin() || !is_404()) {
+        if (is_admin() || !is_404() || AISEO_Migration_Standby::active()) {
             return;
         }
         if (get_option('aiseo_enable_404_logging', '1') !== '1') {
@@ -646,22 +666,31 @@ class AISEO_Redirects {
         return $this->insert_redirect($source, $target, $type, $options, '');
     }
 
-    private function insert_redirect($source, $target, $type, $options, $owner) {
-        global $wpdb;
-        
-        // Validate redirect type
+    /** Preview a translated migration rule without creating tables or writing rows. */
+    public function preview_migration_rule($rule) {
+        $validated = $this->validated_redirect($rule[0], $rule[1], $rule[2], $rule[3]);
+        if (is_wp_error($validated)) {
+            return $validated;
+        }
+        if ($this->existing_source($validated[0])) {
+            return new WP_Error('redirect_exists', __('Redirect already exists for this URL', 'seo-wordpress'));
+        }
+        return $validated;
+    }
+
+    /** Validate the same values for preview, file import, and database insertion. */
+    private function validated_redirect($source, $target, $type, $options) {
         if (!in_array($type, array('301', '302', '307', '308', '410'), true)) {
             return new WP_Error('invalid_type', __('Invalid redirect type', 'seo-wordpress'));
         }
-        
         $is_regex = !empty($options['is_regex']);
         if ($is_regex) {
             $source = trim((string) $source);
             if ($source === '' || strlen($source) > 200) {
                 return new WP_Error('invalid_regex', __('Regular expression must be 1 to 200 characters', 'seo-wordpress'));
             }
-            $pattern = self::regex_pattern($source);
-            if (@preg_match($pattern, '') === false) {
+            // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Invalid user patterns return a validation error.
+            if (@preg_match(self::regex_pattern($source), '') === false) {
                 return new WP_Error('invalid_regex', __('Invalid regular expression', 'seo-wordpress'));
             }
         } else {
@@ -671,28 +700,32 @@ class AISEO_Redirects {
         if ($source === '' || ($type !== '410' && ($target === '' || (!$is_regex && $source === self::normalize_path($target))))) {
             return new WP_Error('invalid_urls', __('Source and target URLs are required', 'seo-wordpress'));
         }
-        $type = (string) $type;
-        
-        $this->ensure_tables();
+        return array($source, $target);
+    }
+
+    /** Use the same indexed and collated lookup in preview and apply. */
+    private function existing_source($source) {
+        global $wpdb;
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Custom redirects table lookup.
+        return $wpdb->get_var($wpdb->prepare(
+            "SELECT id FROM {$wpdb->prefix}aiseo_redirects WHERE source_url = %s LIMIT 1",
+            $source
+        ));
+    }
+
+    private function insert_redirect($source, $target, $type, $options, $owner) {
+        $validated = $this->validated_redirect($source, $target, $type, $options);
+        if (is_wp_error($validated)) {
+            return $validated;
+        }
+        list($source, $target) = $validated;
+        $is_regex = !empty($options['is_regex']);
         $source_match = $options['source_match'] ?? array();
+
+        $this->ensure_tables();
         if ($source_match && get_option('aiseo_db_version') !== '4') {
             return new WP_Error('db_upgrade', __('The database update is required to preserve this matching rule.', 'seo-wordpress'));
         }
-        $table_name = $wpdb->prefix . 'aiseo_redirects';
-        
-        // Check if redirect already exists
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Custom redirects table lookup.
-        $existing = $wpdb->get_var(
-            $wpdb->prepare(
-                "SELECT id FROM {$wpdb->prefix}aiseo_redirects WHERE source_url = %s",
-                $source
-            )
-        );
-        
-        if ($existing) {
-            return new WP_Error('redirect_exists', __('Redirect already exists for this URL', 'seo-wordpress'));
-        }
-        
         $data = [
                 'source_url' => $source,
                 'target_url' => $target,
@@ -707,14 +740,10 @@ class AISEO_Redirects {
             $data['source_match'] = wp_json_encode($source_match, JSON_UNESCAPED_SLASHES);
             $formats[] = '%s';
         }
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Custom redirects table, no WP equivalent.
-        $result = $wpdb->insert($table_name, $data, $formats);
-        
-        if ($result === false) {
-            return new WP_Error('db_error', __('Failed to create redirect', 'seo-wordpress'));
+        $insert_id = $this->store_redirect_row($source, $data, $formats);
+        if (is_wp_error($insert_id)) {
+            return $insert_id;
         }
-
-        $insert_id = $wpdb->insert_id;
         if (!$is_regex && $owner === '') {
             do_action('aiseo_redirect_created', $source);
         }
@@ -724,6 +753,25 @@ class AISEO_Redirects {
         return $insert_id;
     }
     
+    /** Serialize the indexed duplicate check and insert for every redirect writer. */
+    private function store_redirect_row($source, $data, $formats) {
+        require_once __DIR__ . '/class-aiseo-migration-write-lock.php';
+        $id = AISEO_Migration_Write_Lock::run('redirect-insert', function () use ($source, $data, $formats) {
+            global $wpdb;
+
+            if ($this->existing_source($source)) {
+                return new WP_Error('redirect_exists', __('Redirect already exists for this URL', 'seo-wordpress'));
+            }
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Custom redirect table.
+            $inserted = $wpdb->insert($wpdb->prefix . 'aiseo_redirects', $data, $formats);
+            if ($inserted === false) {
+                return new WP_Error('db_error', __('Failed to create redirect', 'seo-wordpress'));
+            }
+            return $wpdb->insert_id;
+        });
+        return $id ?? new WP_Error('redirect_busy', __('Another request is saving a redirect. Try again.', 'seo-wordpress'));
+    }
+
     /**
      * Get redirects
      *
@@ -823,7 +871,7 @@ class AISEO_Redirects {
         $groups = array_column((array) ($data['groups'] ?? array()), null, 'id');
         $result = array('imported' => 0, 'total_lines' => count($data['redirects']), 'errors' => array());
         foreach (array_values($data['redirects']) as $index => $row) {
-            $values = $this->redirection_file_rule($row, $groups);
+            $values = $this->redirection_import_rule($row, $groups);
             $imported = is_wp_error($values) ? $values : $this->create_redirect($values[0], $values[1], $values[2], $values[3]);
             if (is_wp_error($imported)) {
                 $result['errors'][] = sprintf(
@@ -840,7 +888,7 @@ class AISEO_Redirects {
     }
 
     /** Translate active, unconditional path redirects and leave other rules for review. */
-    private function redirection_file_rule($row, $groups) {
+    public function redirection_import_rule($row, $groups, $native = false) {
         if (!is_array($row)) {
             return new WP_Error('invalid_rule', __('Invalid redirect record.', 'seo-wordpress'));
         }
@@ -852,12 +900,12 @@ class AISEO_Redirects {
             || absint($group['module_id'] ?? 1) !== 1) {
             return new WP_Error('inactive_rule', __('The redirect is disabled, its group is missing, or its group uses a different redirect module.', 'seo-wordpress'));
         }
-        if (!is_array($flags) || ($row['match_type'] ?? '') !== 'url' || !empty($row['regex']) || !empty($flags['flag_regex'])
+        if (!is_array($flags) || ($row['match_type'] ?? '') !== 'url'
             || !empty($row['match_data']['options'])
             || !in_array($flags['flag_query'] ?? 'exact', array('exact', 'ignore'), true)) {
             return new WP_Error('complex_rule', __('The redirect uses a regular expression or matching condition that needs manual review.', 'seo-wordpress'));
         }
-        foreach (array('flag_case', 'flag_trailing') as $flag) {
+        foreach (array('flag_case', 'flag_trailing', 'flag_regex') as $flag) {
             if (isset($flags[$flag]) && !is_bool($flags[$flag])) {
                 return new WP_Error('invalid_rule', __('A source matching flag is invalid.', 'seo-wordpress'));
             }
@@ -870,7 +918,15 @@ class AISEO_Redirects {
         } elseif ($action !== 'url' || !in_array($type, array('301', '302', '307', '308'), true) || !is_string($target)) {
             return new WP_Error('invalid_action', __('This action or status code needs manual review.', 'seo-wordpress'));
         }
-        return $this->imported_path_rule($row['url'] ?? '', $target, $type, $flags['flag_query'] ?? 'exact', $flags['flag_case'] ?? false, $flags['flag_trailing'] ?? false, true);
+        $source = $row['url'] ?? '';
+        if (!empty($row['regex']) || !empty($flags['flag_regex'])) {
+            return $this->imported_literal_regex($source, $target, $type, $flags['flag_case'] ?? false);
+        }
+        $query_mode = $flags['flag_query'] ?? 'exact';
+        if ($native || (is_string($source) && strpos($source, '?') !== false)) {
+            $query_mode = 'redirection-' . $query_mode;
+        }
+        return $this->imported_path_rule($source, $target, $type, $query_mode, $flags['flag_case'] ?? false, $flags['flag_trailing'] ?? false, true);
     }
 
     /**
@@ -969,9 +1025,13 @@ class AISEO_Redirects {
             return $this->imported_path_rule($source, $row['destination'], ($row['type'] ?? '') ?: '301', 'rankmath-pass', ($row['ignore'] ?? '') === 'case', true, true);
         }
         if ($format === 'yoast') {
-            return count($row) === 4 && $row[3] === 'plain'
-                ? $this->imported_path_rule($row[0], $row[1], $row[2], 'exact', false, false)
-                : $unsupported;
+            if (count($row) !== 4) {
+                return $unsupported;
+            }
+            if ($row[3] === 'regex' || ($row[3] === 'plain' && strpos($row[0], '?') !== false)) {
+                return $this->yoast_import_rule($row[0], $row[1], $row[2], $row[3]);
+            }
+            return $row[3] === 'plain' ? $this->imported_path_rule($row[0], $row[1], $row[2], 'exact', false, false) : $unsupported;
         }
         if ($format === 'seopress') {
             $modes = array('exact_match' => 'exact', 'without_param' => 'ignore', 'with_ignored_param' => 'pass');
@@ -999,26 +1059,108 @@ class AISEO_Redirects {
                     || self::normalize_path($match['path']) !== self::normalize_path($row[0])) {
                     return $unsupported;
                 }
-                return $this->imported_path_rule($match['path'], $row[1], $row[2], $match['query'], $match['ignore_case'], $match['ignore_slash'], $match['decode_path'] ?? false);
+                if (isset($match['source_query']) && !is_string($match['source_query'])) {
+                    return $unsupported;
+                }
+                $source = $match['path'] . (empty($match['source_query']) ? '' : '?' . $match['source_query']);
+                return $this->imported_path_rule($source, $row[1], $row[2], $match['query'], $match['ignore_case'], $match['ignore_slash'], $match['decode_path'] ?? false);
             }
             $options['is_regex'] = $regex !== false && ($row[$regex] ?? '') === '1';
         }
         return array($row[0], $row[1], $row[2] ?? '301', $options);
     }
 
+    /** Translate Yoast's saved current or legacy option format. */
+    public function yoast_import_rule($source, $target, $type, $format) {
+        if (!is_string($source) || !is_string($target) || !is_scalar($type)) {
+            return new WP_Error('invalid_rule', __('Invalid redirect record.', 'seo-wordpress'));
+        }
+        if ($target !== '' && !preg_match('#^[a-z][a-z0-9+.-]*:#i', $target) && strpos($target, '//') !== 0) {
+            $target_path = wp_parse_url($target, PHP_URL_PATH);
+            if (is_string($target_path) && $target_path !== '' && $target_path !== '/'
+                && strpos($target, '?') === false && strpos($target, '#') === false
+                && substr((string) get_option('permalink_structure'), -1) === '/'
+                && strpos($target_path, '.') === false) {
+                $target = trailingslashit($target);
+            }
+            $target = $this->yoast_site_path($target, true);
+        }
+        if ($format === 'regex') {
+            $home_path = wp_parse_url(home_url('/'), PHP_URL_PATH);
+            if (is_string($home_path) && trim($home_path, '/') !== '') {
+                return new WP_Error('regex_subsite', __('Review this Yoast regular expression on a site in a subdirectory.', 'seo-wordpress'));
+            }
+            return $this->imported_literal_regex($source, $target, (string) $type, false);
+        }
+        if ($format !== 'plain' || $source === '' || strpos($source, '//') === 0) {
+            return new WP_Error('invalid_rule', __('Invalid redirect record.', 'seo-wordpress'));
+        }
+        if (!preg_match('#^[a-z][a-z0-9+.-]*:#i', $source)) {
+            $source = $this->yoast_site_path($source);
+        }
+        $ignore_slash = strpos($source, '?') === false;
+        return $this->imported_path_rule($source, $target, (string) $type, 'yoast-exact', false, $ignore_slash, true);
+    }
+
+    /** Group Yoast rules that compete for a single indexed Praison path. */
+    public function yoast_import_path_key($source, $format) {
+        if (!is_string($source) || $source === '') {
+            return '';
+        }
+        if ($format === 'regex') {
+            $match = self::literal_regex_path($source);
+            $source = $match[1] ?? '';
+        } elseif ($format === 'plain' && !preg_match('#^[a-z][a-z0-9+.-]*:#i', $source)) {
+            $source = $this->yoast_site_path($source);
+        }
+        return self::lower_imported_path(self::normalize_path(rawurldecode($source)));
+    }
+
+    /** Resolve a Yoast site-relative URL against the current site's path. */
+    private function yoast_site_path($url, $is_target = false) {
+        $home_path = '/' . trim((string) wp_parse_url(home_url('/'), PHP_URL_PATH), '/');
+        $path = '/' . ltrim($url, '/');
+        if ($home_path === '/' || ($is_target && ($path === $home_path || strpos($path, $home_path . '/') === 0
+            || strpos($path, $home_path . '?') === 0 || strpos($path, $home_path . '#') === 0))) {
+            return $path;
+        }
+        return $home_path . $path;
+    }
+
+    /** An anchored literal regular expression maps to the indexed exact matcher. */
+    private function imported_literal_regex($source, $target, $type, $ignore_case) {
+        $match = self::literal_regex_path($source);
+        if (!$match || !is_string($target) || strpbrk($target, '$' . chr(92)) !== false) {
+            return new WP_Error('complex_rule', __('This regular expression has dynamic matching or a dynamic destination and needs manual review.', 'seo-wordpress'));
+        }
+        return $this->imported_path_rule($match[1], $target, $type, 'exact', $ignore_case, !empty($match[2]), true);
+    }
+
+    private static function literal_regex_path($source) {
+        return is_string($source) && preg_match('#\A\^(/[a-zA-Z0-9_/-]*)(/\?)?\$\z#D', $source, $match)
+            ? $match : null;
+    }
+
     /** Restrict migration to paths that can use the unchanged indexed lookup. */
     private function imported_path_rule($source, $target, $type, $query_mode, $ignore_case, $ignore_slash, $decode_path = false) {
-        $source = is_string($source) ? $source : '';
+        $source = is_string($source) ? self::encode_unicode_url($source) : '';
         $external = preg_match('#^[a-z][a-z0-9+.-]*:#i', $source);
         if ($external && !AISEO_Meta::is_site_url($source)) {
             return new WP_Error('invalid_source', __('The source must be on this site.', 'seo-wordpress'));
         }
         $url = wp_parse_url($source);
         $path = isset($url['path']) && $url['path'] !== '' ? '/' . ltrim($url['path'], '/') : ($external ? '/' : '');
-        if (strpos($source, '//') === 0 || strpos($url['path'] ?? '', '//') === 0
-            || isset($url['query']) || isset($url['fragment']) || isset($url['user']) || isset($url['pass'])
-            || strlen($path) > 500 || !preg_match('#^/[A-Za-z0-9._/!~-]*$#D', $path) || strpos($path, '//') !== false
-            || !in_array($query_mode, array('exact', 'ignore', 'pass', 'rankmath-pass'), true)) {
+        $native_query = in_array($query_mode, array('yoast-exact', 'redirection-exact', 'redirection-ignore'), true);
+        $source_query = $url['query'] ?? '';
+        if ($native_query && $decode_path) {
+            $path = $query_mode === 'yoast-exact' ? rawurldecode($path) : urldecode($path);
+        }
+        $path = self::imported_matching_path($path, !$decode_path);
+        if (strpos($source, '//') === 0
+            || (isset($url['query']) && (!$native_query || self::migration_query_pairs($source_query) === null))
+            || isset($url['fragment']) || isset($url['user']) || isset($url['pass'])
+            || $path === '' || strlen($path) > 500
+            || (!$native_query && !in_array($query_mode, array('exact', 'ignore', 'pass', 'rankmath-pass'), true))) {
             return new WP_Error('invalid_source', __('This source path or query matching needs manual review.', 'seo-wordpress'));
         }
         if ($type !== '410' && (!is_string($target) || strlen($target) > 500 || trim($target) !== $target
@@ -1026,20 +1168,77 @@ class AISEO_Redirects {
             || (in_array($query_mode, array('pass', 'rankmath-pass'), true) && strpos($target, '#') !== false))) {
             return new WP_Error('invalid_target', __('This destination or its query forwarding needs manual review.', 'seo-wordpress'));
         }
-        if ($type !== '410' && $ignore_case && ($target[0] === '/' || AISEO_Meta::is_site_url($target))
-            && strcasecmp(self::normalize_path($path), self::normalize_path($target)) === 0) {
-            return new WP_Error('redirect_loop', __('The destination matches the case-insensitive source.', 'seo-wordpress'));
+        if ($type !== '410' && ($target[0] === '/' || AISEO_Meta::is_site_url($target))) {
+            $target_path = self::imported_matching_path(self::normalize_path(self::encode_unicode_url($target)), !$decode_path);
+            $source_path = self::normalize_path($path);
+            if ($target_path !== '' && ($ignore_case ? strcasecmp($source_path, $target_path) === 0 : $source_path === $target_path)) {
+                return new WP_Error('redirect_loop', __('The destination matches the source.', 'seo-wordpress'));
+            }
         }
         if ($ignore_case && !$this->has_case_insensitive_source_lookup()) {
             return new WP_Error('source_collation', __('This database uses a case-sensitive redirect lookup. Review this case-insensitive rule manually.', 'seo-wordpress'));
         }
-        return array($path, $target, $type, array('source_match' => array(
+        $source_match = array(
             'path' => $path,
             'query' => $query_mode,
             'ignore_case' => $ignore_case,
             'ignore_slash' => $ignore_slash,
             'decode_path' => $decode_path,
-        )));
+        );
+        if ($source_query !== '') {
+            $source_match['source_query'] = $source_query;
+        }
+        if (strlen(wp_json_encode($source_match, JSON_UNESCAPED_SLASHES)) > 650) {
+            return new WP_Error('invalid_source', __('The source matching rule is too long to preserve.', 'seo-wordpress'));
+        }
+        return array($path, $target, $type, array('source_match' => $source_match));
+    }
+
+    /** Map explicit scalar source parameters without reinterpreting complex keys or overlapping values. */
+    private static function migration_query_pairs($query) {
+        if (!is_string($query) || strlen($query) > 250 || !preg_match('/\A(?:[a-zA-Z0-9_-]+=[a-zA-Z0-9_.~-]*(?:&[a-zA-Z0-9_-]+=[a-zA-Z0-9_.~-]*)*)?\z/D', $query)) {
+            return null;
+        }
+        if ($query === '') {
+            return array();
+        }
+        $pairs = array();
+        foreach (explode('&', $query) as $pair) {
+            list($name, $value) = explode('=', $pair, 2);
+            if (array_key_exists($name, $pairs)) {
+                return null;
+            }
+            $pairs[$name] = $value;
+        }
+        return $pairs;
+    }
+
+    /** Encode non-ASCII bytes before PHP URL parsing can replace them with underscores. */
+    private static function encode_unicode_url($url) {
+        return preg_replace_callback('/[^\x00-\x7f]+/', static function ($match) {
+            return rawurlencode($match[0]);
+        }, $url);
+    }
+
+    /**
+     * Normalize percent-encoded UTF-8 bytes without decoding delimiters.
+     * Vendors that match decoded paths keep their decoded database keys.
+     */
+    private static function imported_matching_path($path, $encoded) {
+        $path = preg_replace_callback('/(?:%[89a-f][0-9a-f])+/i', static function ($match) {
+            return rawurldecode($match[0]);
+        }, $path);
+        if ($encoded) {
+            $path = str_ireplace('%20', ' ', $path);
+        }
+        if (!preg_match('#^/(?:[A-Za-z0-9._/!~@+ -]|(?=[^\x00-\x7f])[\p{L}\p{M}\p{N}\p{S}\p{P}])*$#uD', $path)
+            || preg_match('#//|/\.{1,2}(?:/|$)#', $path)) {
+            return '';
+        }
+        if ($encoded) {
+            $path = self::encode_unicode_url(str_replace(' ', '%20', $path));
+        }
+        return $path;
     }
 
     /** An indexed database lookup must include all case variants before PHP checks the source. */
@@ -1104,12 +1303,20 @@ class AISEO_Redirects {
         if ($redirect && !empty($redirect['source_match'])) {
             $redirect = self::match_imported_request($redirect, $request);
         }
-        if (!$redirect && strpos($requested_url, '%') !== false) {
-            $decoded = self::normalize_path(urldecode($requested_url));
-            if ($decoded !== $requested_url && preg_match('#^/[A-Za-z0-9._/!~-]*$#D', $decoded)) {
-                $candidate = $this->find_exact_redirect($decoded);
+        if (!$redirect && preg_match('/[%\x80-\xff]/', $request)) {
+            $request_path = self::normalize_path(self::encode_unicode_url($request));
+            $encoded = self::imported_matching_path($request_path, true);
+            $decoded = self::imported_matching_path(urldecode($request_path), false);
+            foreach (array_unique(array($encoded, $decoded)) as $path) {
+                if ($path === '' || $path === $requested_url) {
+                    continue;
+                }
+                $candidate = $this->find_exact_redirect($path);
                 if (!empty($candidate['source_match'])) {
                     $redirect = self::match_imported_request($candidate, $request);
+                    if ($redirect) {
+                        break;
+                    }
                 }
             }
         }
@@ -1169,39 +1376,45 @@ class AISEO_Redirects {
     private static function match_imported_request($redirect, $request) {
         $match = json_decode($redirect['source_match'], true);
         if (!is_array($match) || !isset($match['path'], $match['query'], $match['ignore_case'], $match['ignore_slash'])
-            || !in_array($match['query'], array('exact', 'ignore', 'pass', 'rankmath-pass'), true)
+            || !in_array($match['query'], array('exact', 'ignore', 'pass', 'rankmath-pass', 'yoast-exact', 'redirection-exact', 'redirection-ignore'), true)
             || !is_bool($match['ignore_case']) || !is_bool($match['ignore_slash'])) {
             return null;
         }
         if ($match['query'] === 'rankmath-pass') {
             $parts = explode('?', urldecode($request), 3);
-            $path = $parts[0];
+            $path = '/' . trim($parts[0], '/');
             $query = $parts[1] ?? '';
         } else {
-            $path = wp_parse_url($request, PHP_URL_PATH);
+            $path = wp_parse_url(self::encode_unicode_url($request), PHP_URL_PATH);
             $query = wp_parse_url($request, PHP_URL_QUERY);
             if (is_string($path) && !empty($match['decode_path'])) {
-                $path = urldecode($path);
+                $path = $match['query'] === 'yoast-exact' ? rawurldecode($path) : urldecode($path);
             }
         }
         $source = $match['path'];
-        if (!is_string($path) || !is_string($source)) {
+        if (!is_string($path) || !is_string($source)
+            || ($match['query'] === 'yoast-exact' && !isset($match['source_query']) && strpos($request, '?') !== false)) {
             return null;
         }
-        if ($match['ignore_slash']) {
-            if ($match['query'] === 'rankmath-pass') {
-                $path = '/' . trim($path, '/');
-                $source = '/' . trim($source, '/');
-            } else {
-                $path = $path === '/' ? '/' : preg_replace('#/$#D', '', $path);
-                $source = $source === '/' ? '/' : preg_replace('#/$#D', '', $source);
-            }
+        // Rank Math collapses the outer slashes before judging whether the path matches.
+        $rankmath_slashes = $match['ignore_slash'] && $match['query'] === 'rankmath-pass';
+        if ($rankmath_slashes) {
+            $path = '/' . trim($path, '/');
+            $source = '/' . trim($source, '/');
+        }
+        $path = self::imported_matching_path($path, empty($match['decode_path']));
+        if ($path === '') {
+            return null;
+        }
+        if ($match['ignore_slash'] && !$rankmath_slashes) {
+            $path = $path === '/' ? '/' : preg_replace('#/$#D', '', $path);
+            $source = $source === '/' ? '/' : preg_replace('#/$#D', '', $source);
         }
         if ($match['ignore_case']) {
-            $path = strtolower($path);
-            $source = strtolower($source);
+            $path = self::lower_imported_path($path);
+            $source = self::lower_imported_path($source);
         }
-        if ($path !== $source || ($match['query'] === 'exact' && is_string($query) && $query !== '')) {
+        if ($path !== $source || !self::match_imported_query($match, is_string($query) ? $query : '')) {
             return null;
         }
         if (in_array($match['query'], array('pass', 'rankmath-pass'), true) && (int) $redirect['redirect_type'] !== 410 && is_string($query) && $query !== '') {
@@ -1209,7 +1422,62 @@ class AISEO_Redirects {
         }
         return $redirect;
     }
-    
+
+    /** Redirection uses Unicode case folding when the PHP extension is available. */
+    private static function lower_imported_path($value) {
+        return function_exists('mb_strtolower') ? mb_strtolower($value, 'UTF-8') : strtolower($value);
+    }
+
+    /** Check stored parameters with the vendor's supported matching policy. */
+    private static function match_imported_query($match, $query) {
+        if ($match['query'] === 'exact') {
+            return $query === '';
+        }
+        if ($match['query'] === 'yoast-exact') {
+            return rtrim(rawurldecode($query), '/') === ($match['source_query'] ?? '');
+        }
+        if (!in_array($match['query'], array('redirection-exact', 'redirection-ignore'), true)) {
+            return true;
+        }
+        $expected = self::migration_query_pairs($match['source_query'] ?? '');
+        if ($expected === null) {
+            return false;
+        }
+        if (!$expected) {
+            return $match['query'] === 'redirection-ignore' || $query === '';
+        }
+        if (strlen($query) > 2048) {
+            return false;
+        }
+        if ($match['ignore_case']) {
+            $expected = self::migration_query_pairs(strtolower($match['source_query']));
+            if ($expected === null) {
+                return false;
+            }
+            $query = strtolower($query);
+        }
+        // Inspect the actual parameter names before comparing so PHP never aliases dots, spaces or brackets.
+        $actual = array();
+        foreach (explode('&', $query) as $pair) {
+            $parts = explode('=', $pair, 2);
+            $name = urldecode($parts[0]);
+            if ($match['ignore_case']) {
+                $name = strtolower($name);
+            }
+            if (array_key_exists($name, $actual)) {
+                return false;
+            }
+            $value = isset($parts[1]) ? urldecode($parts[1]) : null;
+            $actual[$name] = $match['ignore_case'] && $value !== null ? strtolower($value) : $value;
+        }
+        foreach ($expected as $name => $value) {
+            if (($actual[$name] ?? null) !== $value) {
+                return false;
+            }
+        }
+        return $match['query'] === 'redirection-ignore' || count($actual) === count($expected);
+    }
+
     /**
      * Get redirect statistics
      *

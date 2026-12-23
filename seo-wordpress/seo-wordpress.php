@@ -3,13 +3,12 @@
  * Plugin Name: Praison AI SEO
  * Plugin URI: https://seo.praison.ai
  * Description: All-in-one free AI SEO plugin: real-time 20-check analysis, XML sitemaps, schema, redirects, llms.txt, Markdown twins & WP 7.0 AI Connectors.
- * Version: 5.6.0
+ * Version: 5.6.3
  * Author: MervinPraison
  * Author URI: https://mer.vin
  * License: GPL-2.0-or-later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
  * Text Domain: seo-wordpress
- * Domain Path: /languages
  * Requires at least: 5.4
  * Requires PHP: 7.4
  */
@@ -20,7 +19,7 @@ if (!defined('ABSPATH')) {
 }
 
 // Define plugin constants
-define('AISEO_VERSION', '5.6.0');
+define('AISEO_VERSION', '5.6.3');
 
 // Register AJAX actions immediately, before init hooks. Guard so aiseo_init() does not construct AISEO_Admin twice.
 if (is_admin() && defined('DOING_AJAX') && DOING_AJAX) {
@@ -114,6 +113,22 @@ function aiseo_activate($network_wide = false) {
 }
 register_activation_hook(__FILE__, 'aiseo_activate');
 
+/** Initialize newly created sites when AISEO is active on their network. */
+function aiseo_initialize_network_site($site) {
+    $network_plugins = (array) get_network_option((int) $site->site_id, 'active_sitewide_plugins', array());
+    if (!isset($network_plugins[plugin_basename(__FILE__)]) || !wp_is_site_initialized($site)) {
+        return;
+    }
+
+    switch_to_blog((int) $site->blog_id);
+    try {
+        aiseo_activate_site();
+    } finally {
+        restore_current_blog();
+    }
+}
+add_action('wp_initialize_site', 'aiseo_initialize_network_site', 100);
+
 /**
  * Run activation routines for the current site.
  */
@@ -149,11 +164,11 @@ function aiseo_activate_site() {
         'aiseo_title_templates' => array(),
         'aiseo_robots_settings' => array(),
         'aiseo_breadcrumbs_settings' => array(),
-        'aiseo_enable_llms' => '1',
+        'aiseo_enable_llms' => $aiseo_had_version ? '1' : '0',
         'aiseo_enable_llms_full' => '0',
         'aiseo_enable_schema_aggregation' => '0',
         'aiseo_agent_settings' => array(
-            'link_headers' => '1',
+            'link_headers' => $aiseo_had_version ? '1' : '0',
             'markdown_twins' => '0',
             'accept_markdown' => '0',
             'public_api' => '0',
@@ -169,6 +184,7 @@ function aiseo_activate_site() {
     
     if (!$aiseo_had_version) {
         $defaults['aiseo_enable_indexnow'] = '0';
+        $defaults[AISEO_Migration_Standby::OPTION] = '1';
     }
     foreach ($defaults as $key => $value) {
         if (get_option($key) === false) {
@@ -176,6 +192,10 @@ function aiseo_activate_site() {
         }
     }
 
+    // During a new activation or reactivation, let any active source retain public output.
+    if ($aiseo_had_version && AISEO_Migration_Standby::sources()) {
+        update_option(AISEO_Migration_Standby::OPTION, '1', true);
+    }
     update_option('aiseo_version', AISEO_VERSION, true);
     
     // Generate encryption keys if not exists
@@ -191,10 +211,17 @@ function aiseo_activate_site() {
         wp_schedule_event(time() + HOUR_IN_SECONDS, 'daily', 'aiseo_cleanup_logs');
     }
     update_option('aiseo_cron_cleaned_v2', '1', true);
+    (new AISEO_Search_Console())->resume_watch();
+    AISEO_Rank_Monitor::resume_schedules();
 
-    $sitemap = new AISEO_Sitemap();
-    $sitemap->add_rewrite_rules();
-    flush_rewrite_rules();
+    if (is_multisite()) {
+        // Rebuild on the target site's own request using its permalink structure and active plugins.
+        delete_option('rewrite_rules');
+    } else {
+        $sitemap = new AISEO_Sitemap();
+        $sitemap->add_rewrite_rules();
+        flush_rewrite_rules();
+    }
 
     if (class_exists('AISEO_Roles')) {
         $roles = new AISEO_Roles();
@@ -229,15 +256,14 @@ function aiseo_deactivate_site() {
     wp_clear_scheduled_hook('aiseo_process_queue');
     wp_clear_scheduled_hook('aiseo_cleanup_logs');
     wp_clear_scheduled_hook('aiseo_gsc_refresh_cache');
-    AISEO_Search_Console::invalidate_connection();
+    wp_clear_scheduled_hook(AISEO_Search_Console::WATCH_HOOK);
     wp_unschedule_hook('aiseo_indexnow_submit');
     wp_unschedule_hook('aiseo_index_link_batch');
     wp_unschedule_hook('aiseo_run_link_crawl');
-    wp_unschedule_hook('aiseo_rank_scheduled_check');
-    delete_option('aiseo_rank_schedules');
+    wp_clear_scheduled_hook(AISEO_Rank_Monitor::HOOK);
     
-    // Flush rewrite rules
-    flush_rewrite_rules();
+    // Regenerate after WordPress stops loading this plugin and its rewrite hooks.
+    delete_option('rewrite_rules');
 }
 register_deactivation_hook(__FILE__, 'aiseo_deactivate');
 
@@ -330,6 +356,7 @@ if (defined('WP_CLI') && WP_CLI) {
     require_once AISEO_PLUGIN_DIR . 'includes/class-aiseo-advanced-cli.php';
     require_once AISEO_PLUGIN_DIR . 'includes/class-aiseo-bulk-cli.php';
     require_once AISEO_PLUGIN_DIR . 'includes/class-aiseo-import-export-cli.php';
+    require_once AISEO_PLUGIN_DIR . 'includes/class-aiseo-unified-report-cli.php';
     require_once AISEO_PLUGIN_DIR . 'includes/class-aiseo-multilingual-cli.php';
     require_once AISEO_PLUGIN_DIR . 'includes/class-aiseo-cpt-cli.php';
     require_once AISEO_PLUGIN_DIR . 'includes/class-aiseo-competitor-cli.php';

@@ -27,6 +27,9 @@ class AISEO_Robots {
         // Archive types
         'noindex_categories' => false,
         'noindex_tags' => false,
+        'noindex_post_types' => array(),
+        'noindex_singular_post_types' => array(),
+        'noindex_taxonomies' => array(),
         'noindex_author_archives' => false,
         'noindex_date_archives' => true,
         'noindex_search_results' => true,
@@ -46,6 +49,7 @@ class AISEO_Robots {
         // Other settings
         'noindex_empty_taxonomies' => true,
         'noindex_attachment_pages' => true,
+        'attachment_redirect_target' => 'parent',
         'add_noodp' => false,
         'add_noydir' => false,
         'block_ai_crawlers' => false,
@@ -56,7 +60,12 @@ class AISEO_Robots {
      * Initialize robots settings
      */
     public function init() {
+        // Control the core search-specific rule without removing other directives.
+        if (remove_filter('wp_robots', 'wp_robots_noindex_search')) {
+            add_filter('wp_robots', array($this, 'filter_core_search_robots'));
+        }
         add_filter('wp_robots', array($this, 'filter_wp_robots'), 20);
+        add_filter('wp_robots', array($this, 'filter_public_robots'), PHP_INT_MAX);
         add_filter('robots_txt', array($this, 'block_ai_crawlers'), 15, 2);
         add_filter('robots_txt', array($this, 'woocommerce_paths'), 16, 2);
         add_filter('robots_txt', array($this, 'append_content_signal'), 25, 2);
@@ -93,7 +102,13 @@ class AISEO_Robots {
         
         // Sanitize and merge
         foreach ($settings as $key => $value) {
-            if (array_key_exists($key, $this->defaults)) {
+            if (in_array($key, array('noindex_post_types', 'noindex_singular_post_types', 'noindex_taxonomies'), true)) {
+                if (is_array($value)) {
+                    $current[$key] = array_values(array_intersect(array_keys(self::indexing_choices($key)), array_filter($value, 'is_string')));
+                }
+            } elseif ($key === 'attachment_redirect_target') {
+                $current[$key] = $value === 'file' ? 'file' : 'parent';
+            } elseif (array_key_exists($key, $this->defaults)) {
                 $current[$key] = $key === 'external_link_exceptions' ? sanitize_textarea_field($value) : (bool) $value;
             }
         }
@@ -101,6 +116,70 @@ class AISEO_Robots {
         return update_option(self::OPTION_KEY, $current);
     }
     
+    /** Public SEO scopes shown in Search Appearance settings. */
+    public static function indexing_choices($setting) {
+        if ($setting === 'noindex_post_types' || $setting === 'noindex_singular_post_types') {
+            $objects = array_filter(get_post_types(array('public' => true), 'objects'), 'is_post_type_viewable');
+            unset($objects['attachment']);
+        } else {
+            $objects = array_filter(get_taxonomies(array('public' => true, '_builtin' => false), 'objects'), 'is_taxonomy_viewable');
+        }
+        return wp_list_pluck($objects, 'label');
+    }
+
+    /** Whether the administrator suppressed indexing for every item in a scope. */
+    public static function scope_is_noindex($setting, $slug) {
+        $settings = get_option(self::OPTION_KEY, array());
+        $hidden = $settings[$setting] ?? array();
+        return is_array($hidden) && in_array($slug, $hidden, true);
+    }
+
+    /** Check individual content while preserving separately indexed archive pages. */
+    public static function singular_type_is_noindex($slug) {
+        return self::scope_is_noindex('noindex_post_types', $slug)
+            || self::scope_is_noindex('noindex_singular_post_types', $slug);
+    }
+
+    public function filter_public_robots($robots) {
+        if (!has_filter('aiseo_robots')) {
+            return $robots;
+        }
+        $filtered = apply_filters('aiseo_robots', $robots, get_queried_object());
+        if (is_string($filtered)) {
+            $directives = array();
+            foreach (explode(',', $filtered) as $directive) {
+                $pair = array_map('trim', explode(':', trim($directive), 2));
+                $directives[strtolower($pair[0])] = $pair[1] ?? true;
+            }
+            $filtered = $directives;
+        }
+        if (!is_array($filtered)) {
+            return $robots;
+        }
+        $result = array();
+        foreach ($filtered as $directive => $value) {
+            if (is_string($directive) && preg_match('/^[a-z][a-z0-9-]*$/D', $directive)
+                && (is_bool($value) || (is_string($value) && preg_match('/^[a-z0-9-]+$/iD', $value)))) {
+                $result[$directive] = $value;
+            }
+        }
+        if (!empty($result['noindex'])) {
+            unset($result['index']);
+        }
+        if (!empty($result['nofollow'])) {
+            unset($result['follow']);
+        }
+        return $result;
+    }
+
+    /** Apply the core search rule only when search results are set to noindex. */
+    public function filter_core_search_robots($robots) {
+        if (function_exists('wp_robots_noindex_search') && is_search() && $this->get_settings()['noindex_search_results']) {
+            return wp_robots_noindex_search($robots);
+        }
+        return $robots;
+    }
+
     /**
      * Output robots meta tag
      */
@@ -121,41 +200,40 @@ class AISEO_Robots {
         $settings = $this->get_settings();
         $directives = array();
         
-        // Check page type and apply settings
-        if (is_category()) {
-            if ($settings['noindex_categories']) {
+        if (is_category() || is_tag() || is_tax()) {
+            $term = get_queried_object();
+            if ($term instanceof WP_Term && self::scope_is_noindex('noindex_taxonomies', $term->taxonomy)) {
                 $directives[] = 'noindex';
             }
-            if ($settings['nofollow_categories']) {
-                $directives[] = 'nofollow';
+            $group = is_category() ? 'categories' : (is_tag() ? 'tags' : '');
+            if ($group !== '') {
+                foreach (array('noindex', 'nofollow') as $directive) {
+                    if ($settings[$directive . '_' . $group]) {
+                        $directives[] = $directive;
+                    }
+                }
             }
-            
-            // Check for empty taxonomy
-            if ($settings['noindex_empty_taxonomies']) {
-                $term = get_queried_object();
-                if ($term && $term->count === 0) {
+
+            global $wp_query;
+            // Use the displayed archive, including taxonomy and language filters.
+            if ($settings['noindex_empty_taxonomies'] && $wp_query instanceof WP_Query && !$wp_query->posts) {
+                $directives[] = 'noindex';
+            }
+        }
+
+        if (is_post_type_archive() && !is_search()) {
+            $type = get_queried_object();
+            if ($type instanceof WP_Post_Type) {
+                $archive = (new AISEO_CPT())->get_archive_seo($type->name);
+                if ($archive['robots_index'] === 'noindex' || self::scope_is_noindex('noindex_post_types', $type->name)) {
                     $directives[] = 'noindex';
+                }
+                if ($archive['robots_follow'] === 'nofollow') {
+                    $directives[] = 'nofollow';
                 }
             }
         }
-        
-        if (is_tag()) {
-            if ($settings['noindex_tags']) {
-                $directives[] = 'noindex';
-            }
-            if ($settings['nofollow_tags']) {
-                $directives[] = 'nofollow';
-            }
-            
-            // Check for empty taxonomy
-            if ($settings['noindex_empty_taxonomies']) {
-                $term = get_queried_object();
-                if ($term && $term->count === 0) {
-                    $directives[] = 'noindex';
-                }
-            }
-        }
-        
+
         if (is_author()) {
             if ($settings['noindex_author_archives']) {
                 $directives[] = 'noindex';
@@ -181,12 +259,8 @@ class AISEO_Robots {
             }
         }
         
-        if (is_search()) {
-            if ($settings['noindex_search_results']) {
-                $directives[] = 'noindex';
-            } else {
-                unset($robots['noindex']);
-            }
+        if (is_search() && $settings['noindex_search_results']) {
+            $directives[] = 'noindex';
         }
         
         if (is_attachment()) {
@@ -534,11 +608,11 @@ class AISEO_Robots {
         if (!$attachment_id) {
             return;
         }
-        $parent_id = wp_get_post_parent_id($attachment_id);
+        $parent_id = $settings['attachment_redirect_target'] === 'file' ? 0 : wp_get_post_parent_id($attachment_id);
         $parent = $parent_id ? get_post($parent_id) : null;
         $target = $parent && $parent->post_status === 'publish' && $parent->post_password === '' && is_post_type_viewable($parent->post_type)
             ? get_permalink($parent) : wp_get_attachment_url($attachment_id);
-        if (!is_string($target) || $target === '') {
+        if (!is_string($target) || wp_validate_redirect($target, '') === '') {
             return;
         }
         if (wp_safe_redirect($target, 301)) {

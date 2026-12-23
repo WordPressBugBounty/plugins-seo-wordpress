@@ -14,8 +14,8 @@ class AISEO_Llms {
     /**
      * Transient keys for cached llms documents.
      */
-    const CACHE_KEY_SHORT = 'aiseo_llms_doc_v4';
-    const CACHE_KEY_FULL = 'aiseo_llms_full_doc_v4';
+    const CACHE_KEY_SHORT = 'aiseo_llms_doc_v5';
+    const CACHE_KEY_FULL = 'aiseo_llms_full_doc_v5';
 
     /**
      * Register the front-end endpoints, robots.txt pointer, and cache invalidation hooks.
@@ -30,7 +30,8 @@ class AISEO_Llms {
         add_action('untrashed_post', array(__CLASS__, 'clear_cache'));
         $options = array(
             'aiseo_agent_settings', 'aiseo_llms_extra', 'aiseo_llms_types', 'aiseo_llms_limit',
-            'aiseo_enable_llms_full', 'aiseo_enable_schema_aggregation', 'wp_page_for_privacy_policy',
+            'aiseo_enable_llms_full', 'aiseo_enable_schema_aggregation', 'aiseo_sitemap_post_types', 'wp_page_for_privacy_policy',
+            'show_on_front', 'page_on_front',
         );
         foreach (array('add_option_', 'update_option_', 'delete_option_') as $hook) {
             foreach ($options as $option) {
@@ -53,7 +54,16 @@ class AISEO_Llms {
      * @return bool
      */
     public function is_enabled() {
-        $enabled = get_option('aiseo_enable_llms', '1');
+        return self::enabled();
+    }
+
+    /** Read the publication setting consistently on front-end and settings screens. */
+    public static function enabled() {
+        $enabled = get_option('aiseo_enable_llms', null);
+        if ($enabled === null) {
+            // Preserve the original default for sites installed before this option existed.
+            return (bool) get_option('aiseo_version', false);
+        }
         return !in_array($enabled, array(false, 0, '0', ''), true);
     }
 
@@ -103,6 +113,7 @@ class AISEO_Llms {
             return;
         }
 
+        AISEO_Agent_Discovery::prevent_page_cache();
         $body = $is_full ? $this->document_full() : $this->document();
         status_header(200);
         header('Content-Type: text/markdown; charset=utf-8');
@@ -167,6 +178,9 @@ class AISEO_Llms {
         $all = array_values(array_filter($all, 'is_post_type_viewable'));
         $saved = get_option('aiseo_llms_types', null);
         if (!is_array($saved)) {
+            $saved = get_option('aiseo_sitemap_post_types', null);
+        }
+        if (!is_array($saved)) {
             return $all;
         }
         return array_values(array_intersect($saved, $all));
@@ -207,6 +221,10 @@ class AISEO_Llms {
         try {
             if ((string) get_option('blog_public', '1') === '0') {
                 return '';
+            }
+            if (class_exists('AISEO_Agent_Discovery') && AISEO_Agent_Discovery::has_unmapped_membership_rules()
+                && !has_filter('aiseo_agent_membership_allows_public_post')) {
+                return $full ? $this->full_document(array(), array()) : $this->build_short_document(array(), array());
             }
             // Membership and site-specific rules can change without a post save.
             $cacheable = class_exists('AISEO_Agent_Discovery') && !AISEO_Agent_Discovery::has_dynamic_visibility()
@@ -299,22 +317,32 @@ class AISEO_Llms {
             if (!isset($objects[$post_type])) {
                 continue;
             }
-            $posts = get_posts(array(
-                'post_type'              => $post_type,
-                'post_status'            => 'publish',
-                'posts_per_page'         => $limit,
-                'orderby'                => 'modified',
-                'order'                  => 'DESC',
-                'has_password'           => false,
-                'suppress_filters'       => false,
-                'no_found_rows'          => true,
-                'update_post_term_cache' => false,
-            ));
-
             $filtered = array();
-            foreach ($posts as $post) {
-                if ($post instanceof WP_Post && $this->is_post_exposable($post)) {
-                    $filtered[] = $post;
+            $batch_size = max(50, $limit);
+            // Restriction plugins can hide candidates after the query. Look past recent excluded posts
+            // without allowing an anonymous request to scan every post of a large site.
+            for ($page = 1; $page <= 5; $page++) {
+                $posts = get_posts(array(
+                    'post_type'              => $post_type,
+                    'post_status'            => 'publish',
+                    'posts_per_page'         => $batch_size,
+                    'paged'                  => $page,
+                    'orderby'                => array('modified' => 'DESC', 'ID' => 'DESC'),
+                    'has_password'           => false,
+                    'suppress_filters'       => false,
+                    'no_found_rows'          => true,
+                    'update_post_term_cache' => false,
+                ));
+                foreach ($posts as $post) {
+                    if ($post instanceof WP_Post && $this->is_post_exposable($post)) {
+                        $filtered[] = $post;
+                        if (count($filtered) >= $limit) {
+                            break 2;
+                        }
+                    }
+                }
+                if (count($posts) < $batch_size) {
+                    break;
                 }
             }
             if ($filtered) {
@@ -440,7 +468,10 @@ class AISEO_Llms {
         }
 
         if (isset($agent_settings['markdown_twins']) && $agent_settings['markdown_twins'] === '1') {
-            $refs[] = '- [Markdown Index](' . esc_url_raw(home_url('/index.md')) . '): Machine-readable Markdown representation of the homepage (append .md to any public post URL)';
+            $front_id = get_option('show_on_front') === 'page' ? absint(get_option('page_on_front')) : 0;
+            if (!$front_id || $this->is_post_exposable(get_post($front_id))) {
+                $refs[] = '- [Markdown Index](' . esc_url_raw(home_url('/index.md')) . '): Machine-readable Markdown representation of the homepage';
+            }
         }
 
         if (

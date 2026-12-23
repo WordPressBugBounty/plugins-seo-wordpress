@@ -18,7 +18,7 @@ class AISEO_Sitemap {
     /**
      * Sitemap cache key
      */
-    const CACHE_KEY = 'aiseo_sitemap_cache_v3';
+    const CACHE_KEY = 'aiseo_sitemap_cache_v7';
     
     /**
      * Cache duration (12 hours)
@@ -78,7 +78,7 @@ class AISEO_Sitemap {
      */
     public function is_enabled() {
         $enabled = get_option('aiseo_enable_sitemap', '1');
-        return !in_array($enabled, array(false, 0, '0', ''), true);
+        return !AISEO_Migration_Standby::active() && !in_array($enabled, array(false, 0, '0', ''), true);
     }
     
     /**
@@ -225,14 +225,19 @@ class AISEO_Sitemap {
         if (preg_match('/^wp-sitemap-users-([0-9]+)\.xml$/', $path, $matches)) {
             return 'users-' . $matches[1];
         }
-        if ($path === 'author-sitemap.xml') {
-            return 'users-1';
-        }
-        if (preg_match('/^([a-z0-9_-]+)-sitemap\.xml$/', $path, $matches)) {
-            if (taxonomy_exists($matches[1]) && !post_type_exists($matches[1])) {
-                return 'taxonomies-' . $matches[1] . '-1';
+        if (preg_match('/^([a-z0-9_-]+)-sitemap([1-9][0-9]{0,8})?\.xml$/D', $path, $matches)) {
+            $name = $matches[1];
+            $page = $matches[2] ?? '1';
+            if ($name === 'author') {
+                return 'users-' . $page;
             }
-            return 'posts-' . $matches[1] . '-1';
+            if ($name === 'image' || $name === 'video' || $name === 'google-news') {
+                return ($name === 'google-news' ? 'news' : $name) . 'feed-' . $page;
+            }
+            if (taxonomy_exists($name) && !post_type_exists($name)) {
+                return 'taxonomies-' . $name . '-' . $page;
+            }
+            return 'posts-' . $name . '-' . $page;
         }
         return '';
     }
@@ -241,12 +246,19 @@ class AISEO_Sitemap {
      * Output sitemap index
      */
     private function output_sitemap_index() {
-        header('Content-Type: application/xml; charset=utf-8');
-        header('X-Robots-Tag: noindex, follow');
-        
-        echo '<?xml version="1.0" encoding="UTF-8"?>' . "\n";
-        echo '<?xml-stylesheet type="text/xsl" href="' . esc_url(AISEO_PLUGIN_URL . 'assets/sitemap.xsl') . '"?>' . "\n";
-        echo '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' . "\n";
+        $cache_key = $this->cache_key('index', 1);
+        $generation = get_option('aiseo_sitemap_generation', 'v2');
+        $xml = $this->cached_xml($cache_key, $generation);
+        if ($xml === false) {
+            $xml = $this->generate_sitemap_index();
+            // Refresh time-based news eligibility even if no post or setting changes.
+            set_transient($cache_key, array('generation' => $generation, 'xml' => $xml), 5 * MINUTE_IN_SECONDS);
+        }
+        $this->send_sitemap_xml($xml);
+    }
+
+    private function generate_sitemap_index() {
+        $links = array();
         
         // Get enabled post types
         $post_types = $this->get_enabled_post_types();
@@ -254,31 +266,48 @@ class AISEO_Sitemap {
         foreach ($post_types as $post_type) {
             $query = $this->post_summary($post_type);
             if ($query->posts) {
-                $this->index_pages($this->first_map_path('posts', $post_type), 'wp-sitemap-posts-' . $post_type,
-                    $query->found_posts, get_post_modified_time('c', true, $query->posts[0]));
+                $newest = get_post($query->posts[0]);
+                $lastmod = $newest && $this->post_sitemap_url($newest) !== '' ? get_post_modified_time('c', true, $newest) : '';
+                $this->add_index_pages($links, $this->first_map_path('posts', $post_type), 'wp-sitemap-posts-' . $post_type, $query->found_posts, $lastmod);
             }
         }
 
         foreach ($this->get_enabled_taxonomies() as $taxonomy) {
+            if ($this->taxonomy_is_noindex($taxonomy)) {
+                continue;
+            }
             $count = get_terms(array('taxonomy' => $taxonomy, 'hide_empty' => true, 'fields' => 'count'));
             if (!is_wp_error($count)) {
-                $this->index_pages($this->first_map_path('taxonomies', $taxonomy), 'wp-sitemap-taxonomies-' . $taxonomy, (int) $count);
+                $this->add_index_pages($links, $this->first_map_path('taxonomies', $taxonomy), 'wp-sitemap-taxonomies-' . $taxonomy, (int) $count);
             }
         }
         $robots = (new AISEO_Robots())->get_settings();
-        if (empty($robots['noindex_author_archives'])) {
-            $authors = new WP_User_Query(array_merge($this->author_args(), array('number' => 1, 'count_total' => true)));
-            $this->index_pages('author-sitemap.xml', 'wp-sitemap-users', $authors->get_total());
+        $author_args = $this->author_args();
+        if (empty($robots['noindex_author_archives']) && $author_args['has_published_posts']) {
+            $authors = new WP_User_Query(array_merge($author_args, array('number' => 1, 'count_total' => true)));
+            $this->add_index_pages($links, 'author-sitemap.xml', 'wp-sitemap-users', $authors->get_total());
         }
 
         if ($post_types) {
             foreach (array('video' => 'video-sitemap.xml', 'image' => 'image-sitemap.xml', 'news' => 'google-news-sitemap.xml') as $kind => $filename) {
                 $items = $this->media_query($post_types, 1, $kind, true);
-                $this->index_pages($filename, 'wp-sitemap-' . $kind, $items->found_posts);
+                $this->add_index_pages($links, $filename, 'wp-sitemap-' . $kind, $items->found_posts);
             }
         }
 
-        echo '</sitemapindex>';
+        $filtered = apply_filters('aiseo_sitemap_index_links', $links);
+        $xml = $this->xml_prolog() . '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' . "\n";
+        foreach (is_array($filtered) ? $filtered : $links as $link) {
+            if (!is_array($link) || !AISEO_Meta::is_site_url($link['loc'] ?? '')) {
+                continue;
+            }
+            $xml .= '<sitemap><loc>' . esc_url($link['loc']) . '</loc>';
+            if (!empty($link['lastmod']) && is_string($link['lastmod'])) {
+                $xml .= '<lastmod>' . esc_html($link['lastmod']) . '</lastmod>';
+            }
+            $xml .= "</sitemap>\n";
+        }
+        return $xml . '</sitemapindex>';
     }
 
     /** Keep content maps distinct from core, media, author and Jetpack news routes. */
@@ -290,15 +319,11 @@ class AISEO_Sitemap {
         return $name . '-sitemap.xml';
     }
 
-    private function index_pages($first, $prefix, $count, $lastmod = '') {
+    private function add_index_pages(&$links, $first, $prefix, $count, $lastmod = '') {
         $pages = (int) ceil($count / self::URLS_PER_PAGE);
         for ($page = 1; $page <= $pages; $page++) {
             $path = $page === 1 ? $first : $prefix . '-' . $page . '.xml';
-            echo '<sitemap><loc>' . esc_url(home_url('/' . $path)) . '</loc>';
-            if ($lastmod) {
-                echo '<lastmod>' . esc_html($lastmod) . '</lastmod>';
-            }
-            echo "</sitemap>\n";
+            $links[] = array('loc' => home_url('/' . $path), 'lastmod' => $lastmod);
         }
     }
 
@@ -315,13 +340,7 @@ class AISEO_Sitemap {
         header('Content-Type: application/xml; charset=utf-8');
         header('X-Robots-Tag: noindex, follow');
 
-        $language = get_option('aiseo_news_language', '');
-        if (!is_string($language) || $language === '') {
-            $language = get_bloginfo('language');
-        }
-        if (! is_string($language) || $language === '') {
-            $language = 'en';
-        }
+        $language = self::normalize_news_language(get_option('aiseo_news_language')) ?: self::default_news_language();
         $publication = get_option('aiseo_news_publication', '');
         if (!is_string($publication) || $publication === '') {
             $publication = wp_strip_all_tags(get_bloginfo('name'));
@@ -329,10 +348,11 @@ class AISEO_Sitemap {
             $publication = wp_strip_all_tags($publication);
         }
 
-        echo '<?xml version="1.0" encoding="UTF-8"?>' . "\n";
+        // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- The stylesheet URL is escaped in xml_prolog().
+        echo $this->xml_prolog();
         echo '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:news="http://www.google.com/schemas/sitemap-news/0.9">' . "\n";
         foreach ($this->get_news_posts($page) as $post) {
-            $loc = AISEO_Meta::local_canonical_url($post);
+            $loc = $this->post_sitemap_url($post);
             if (! is_string($loc) || $loc === '') {
                 continue;
             }
@@ -352,6 +372,30 @@ class AISEO_Sitemap {
             echo "\t</url>\n";
         }
         echo '</urlset>';
+    }
+
+    /**
+     * Normalize a WordPress locale or a saved language to Google's news format.
+     * Return an empty string when the input is not language-code shaped.
+     */
+    public static function normalize_news_language($locale) {
+        $locale = is_string($locale) ? strtolower(str_replace('_', '-', trim($locale))) : '';
+        if (!preg_match('/^([a-z]{2,3})(?:-[a-z0-9]{2,8})*$/D', $locale, $match)) {
+            return '';
+        }
+        if ($match[1] !== 'zh') {
+            return $match[1];
+        }
+        $subtags = array_slice(explode('-', $locale), 1);
+        // An explicit script takes precedence over the locale's region.
+        if (in_array('hans', $subtags, true)) {
+            return 'zh-cn';
+        }
+        return array_intersect($subtags, array('hant', 'tw', 'hk', 'mo')) ? 'zh-tw' : 'zh-cn';
+    }
+
+    public static function default_news_language() {
+        return self::normalize_news_language(get_bloginfo('language')) ?: 'en';
     }
 
     /**
@@ -390,11 +434,12 @@ class AISEO_Sitemap {
     private function output_video_sitemap($page = 1) {
         header('Content-Type: application/xml; charset=utf-8');
         header('X-Robots-Tag: noindex, follow');
-        echo '<?xml version="1.0" encoding="UTF-8"?>' . "\n";
+        // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- The stylesheet URL is escaped in xml_prolog().
+        echo $this->xml_prolog();
         echo '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:video="http://www.google.com/schemas/sitemap-video/1.1">' . "\n";
         $schema = class_exists('AISEO_Schema') ? new AISEO_Schema() : null;
         foreach ($this->get_video_posts($page) as $post) {
-            $loc = AISEO_Meta::local_canonical_url($post);
+            $loc = $this->post_sitemap_url($post);
             $video_url = $schema ? $schema->video_url_for_post($post) : '';
             if (!is_string($loc) || $loc === '' || $video_url === '') {
                 continue;
@@ -429,7 +474,8 @@ class AISEO_Sitemap {
     private function output_image_sitemap($page = 1) {
         header('Content-Type: application/xml; charset=utf-8');
         header('X-Robots-Tag: noindex, follow');
-        echo '<?xml version="1.0" encoding="UTF-8"?>' . "\n";
+        // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- The stylesheet URL is escaped in xml_prolog().
+        echo $this->xml_prolog();
         echo '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">' . "\n";
         $types = $this->get_enabled_post_types();
         if ($types) {
@@ -443,7 +489,7 @@ class AISEO_Sitemap {
                 if (!$images) {
                     continue;
                 }
-                $loc = AISEO_Meta::local_canonical_url($post);
+                $loc = $this->post_sitemap_url($post);
                 if (!is_string($loc) || $loc === '') {
                     continue;
                 }
@@ -509,17 +555,17 @@ class AISEO_Sitemap {
     }
 
     /** XML queries are discovery lists, separate from the theme's front-end views. */
-    private function query_xml_posts($args) {
+    private function query_xml_posts($args, $query = null) {
         $args['aiseo_xml_sitemap'] = true;
-        return $this->query_posts_for_map($args);
+        return $this->query_posts_for_map($args, $query);
     }
 
     /**
      * Apply exclusions before counting and paging, without joining every postmeta
      * row three times. Restrict the filter to this query, including in nested hooks.
      */
-    public function query_posts_for_map($args) {
-        $query = new WP_Query();
+    public function query_posts_for_map($args, $query = null) {
+        $query = $query ?? new WP_Query();
         // WordPress classifies secondary lists as home or archive by default.
         // Mark only this XML query before front-end category filters run. Keep
         // existing taxonomy constraints and independent access filters intact.
@@ -661,9 +707,10 @@ class AISEO_Sitemap {
                 'offset' => ($page - 1) * self::URLS_PER_PAGE,
                 'orderby' => 'term_id',
             ));
-            if (!is_wp_error($terms)) {
+            if (!is_wp_error($terms) && $terms) {
+                $lastmods = $this->taxonomy_last_modified($taxonomy, $terms);
                 foreach ($terms as $term) {
-                    $entry = $this->term_entry($term);
+                    $entry = $this->term_entry($term, true, $lastmods === null ? null : ($lastmods[$term->term_id] ?? ''));
                     if ($entry) {
                         $xml .= $this->sitemap_url_entry($entry['url'], $entry['lastmod'], $this->languages()->term_alternates($term));
                     }
@@ -680,13 +727,19 @@ class AISEO_Sitemap {
     private function generate_users_sitemap($page) {
         $xml = $this->urlset_open();
         $robots = class_exists('AISEO_Robots') ? (new AISEO_Robots())->get_settings() : array();
-        if (empty($robots['noindex_author_archives'])) {
-            $users = get_users(array_merge($this->author_args(), array(
+        $author_args = $this->author_args();
+        if (empty($robots['noindex_author_archives']) && $author_args['has_published_posts']) {
+            $users = get_users(array_merge($author_args, array(
                 'number' => self::URLS_PER_PAGE,
                 'offset' => ($page - 1) * self::URLS_PER_PAGE,
             )));
+            $lastmods = array();
+            if ($users) {
+                cache_users(wp_list_pluck($users, 'ID'));
+                $lastmods = $this->author_last_modified($users);
+            }
             foreach ($users as $user) {
-                $entry = $this->author_entry($user->ID);
+                $entry = $this->author_entry($user->ID, true, $lastmods === null ? null : ($lastmods[$user->ID] ?? ''));
                 if ($entry) {
                     $xml .= $this->sitemap_url_entry($entry['url'], $entry['lastmod']);
                 }
@@ -696,8 +749,12 @@ class AISEO_Sitemap {
     }
 
     public function author_args() {
+        $types = post_type_exists('product') ? array('post', 'product') : array('post');
+        $types = array_values(array_filter($types, static function ($type) {
+            return !AISEO_Robots::singular_type_is_noindex($type);
+        }));
         return array(
-            'has_published_posts' => post_type_exists('product') ? array('post', 'product') : array('post'),
+            'has_published_posts' => $types,
             'fields' => array('ID'),
             'orderby' => 'ID',
             'order' => 'ASC',
@@ -719,21 +776,26 @@ class AISEO_Sitemap {
         if ($taxonomy === 'post_tag') {
             return !empty($settings['noindex_tags']);
         }
-        return false;
+        return AISEO_Robots::scope_is_noindex('noindex_taxonomies', $taxonomy);
     }
 
-    /** Resolve the same visible term archive for the XML and HTML sitemaps. */
-    public function term_entry($term) {
+    /** Resolve a visible term archive. XML lists the archive only at its own URL. */
+    public function term_entry($term, $xml = false, $lastmod = null) {
         $meta = (new AISEO_Taxonomy_SEO())->get_term_meta($term->term_id, $term->taxonomy);
-        $url = $meta['canonical'] !== '' ? $meta['canonical'] : get_term_link($term);
-        if (!empty($meta['noindex']) || $this->taxonomy_is_noindex($term->taxonomy) || !AISEO_Meta::is_site_url($url)) {
+        if (!empty($meta['noindex']) || $this->taxonomy_is_noindex($term->taxonomy)) {
+            return array();
+        }
+        $url = $xml
+            ? $this->sitemap_entry_url(get_term_link($term), $meta['canonical'])
+            : ($meta['canonical'] !== '' ? $meta['canonical'] : get_term_link($term));
+        if (!AISEO_Meta::is_site_url($url)) {
             return array();
         }
         $types = array_intersect(get_taxonomy($term->taxonomy)->object_type, $this->get_enabled_post_types());
         if (!$types) {
             return array();
         }
-        $lastmod = $this->latest_modified_gmt(array(
+        $lastmod = $lastmod ?? $this->latest_modified_gmt(array(
             'post_type' => array_values($types),
             // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_tax_query -- Find the newest indexable post in this term.
             'tax_query' => array(array('taxonomy' => $term->taxonomy, 'terms' => $term->term_id)),
@@ -741,17 +803,127 @@ class AISEO_Sitemap {
         return $lastmod ? array('url' => $url, 'lastmod' => $lastmod) : array();
     }
 
-    public function author_entry($id) {
+    public function author_entry($id, $xml = false, $lastmod = null) {
         $robots = (new AISEO_Robots())->get_settings();
         if ($robots['noindex_author_archives'] || in_array(get_user_meta($id, '_aiseo_noindex', true), array(true, 1, '1'), true)) {
             return array();
         }
         $url = AISEO_Meta::author_url($id);
+        if ($xml) {
+            $url = $this->sitemap_entry_url(get_author_posts_url($id), $url);
+        }
         if (!AISEO_Meta::is_site_url($url)) {
             return array();
         }
-        $lastmod = $this->latest_modified_gmt(array('author' => $id, 'post_type' => $this->author_args()['has_published_posts']));
+        if ($lastmod === null) {
+            $types = $this->author_args()['has_published_posts'];
+            $lastmod = $types ? $this->latest_modified_gmt(array('author' => $id, 'post_type' => $types)) : '';
+        }
         return $lastmod ? array('url' => $url, 'lastmod' => $lastmod) : array();
+    }
+
+    /** Resolve the newest eligible post for each listed term, including its descendants. */
+    private function taxonomy_last_modified($taxonomy, $terms) {
+        global $wpdb;
+        $types = array_values(array_intersect(get_taxonomy($taxonomy)->object_type, $this->get_enabled_post_types()));
+        if (!$types) {
+            return array();
+        }
+        $groups = array();
+        $all_ids = array();
+        foreach ($terms as $term) {
+            $children = is_taxonomy_hierarchical($taxonomy) ? get_term_children($term->term_id, $taxonomy) : array();
+            $groups[$term->term_id] = array_merge(array($term->term_id), is_array($children) ? $children : array());
+            foreach ($groups[$term->term_id] as $id) {
+                $all_ids[(int) $id] = (int) $id;
+            }
+        }
+
+        $newest = array();
+        foreach (array_chunk($all_ids, self::URLS_PER_PAGE) as $ids) {
+            // Each ID comes from WordPress term APIs and is cast to an integer above.
+            $in = implode(',', $ids);
+            $join = " INNER JOIN {$wpdb->term_relationships} AS aiseo_rel ON aiseo_rel.object_id = {$wpdb->posts}.ID"
+                . $wpdb->prepare(" INNER JOIN {$wpdb->term_taxonomy} AS aiseo_term ON aiseo_term.term_taxonomy_id = aiseo_rel.term_taxonomy_id AND aiseo_term.taxonomy = %s", $taxonomy)
+                . " AND aiseo_term.term_id IN ($in)";
+            $latest = $this->grouped_last_modified($this->post_args($types), 'aiseo_term.term_id', $join);
+            if ($latest === null) {
+                return null;
+            }
+            $newest += $latest;
+        }
+
+        $lastmods = array();
+        foreach ($groups as $id => $children) {
+            $lastmod = '';
+            foreach ($children as $child) {
+                $lastmod = max($lastmod, $newest[$child] ?? '');
+            }
+            if ($lastmod !== '') {
+                $lastmods[$id] = $lastmod;
+            }
+        }
+        return $lastmods;
+    }
+
+    private function author_last_modified($users) {
+        global $wpdb;
+        $args = $this->post_args($this->author_args()['has_published_posts']);
+        $args['author__in'] = wp_list_pluck($users, 'ID');
+        return $this->grouped_last_modified($args, $wpdb->posts . '.post_author');
+    }
+
+    /**
+     * Select only the newest date per group using the same visibility and query
+     * filters as the post sitemap. Fall back if another integration supplies
+     * its own post results or requests custom SQL grouping.
+     */
+    private function grouped_last_modified($args, $column, $join = '') {
+        global $wpdb;
+        $query = new WP_Query();
+        $lastmods = null;
+        $grouped = false;
+        $clauses_filter = static function ($clauses, $current) use ($query, $wpdb, $column, $join, &$grouped) {
+            if ($current === $query && in_array($clauses['groupby'], array('', $wpdb->posts . '.ID'), true)) {
+                $grouped = true;
+                $clauses['fields'] = "$column AS object_id, MAX({$wpdb->posts}.post_modified_gmt) AS modified";
+                $clauses['join'] .= $join;
+                $clauses['groupby'] = $column;
+                $clauses['orderby'] = '';
+                $clauses['limits'] = '';
+            }
+            return $clauses;
+        };
+        $read = static function ($posts, $current) use ($query, $wpdb, &$grouped, &$lastmods) {
+            if ($current !== $query || $posts !== null || !$grouped) {
+                return $posts;
+            }
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Execute the prepared WP_Query SQL for custom aggregate result fields. XML output is generation-cached.
+            $rows = $wpdb->get_results($current->request);
+            if ($wpdb->last_error === '') {
+                $lastmods = array();
+                foreach ($rows as $row) {
+                    $timestamp = strtotime($row->modified . ' UTC');
+                    if ($timestamp !== false && $row->modified !== '0000-00-00 00:00:00') {
+                        $lastmods[(int) $row->object_id] = gmdate('c', $timestamp);
+                    }
+                }
+            }
+            return array();
+        };
+        add_filter('posts_clauses', $clauses_filter, PHP_INT_MAX, 2);
+        add_filter('posts_pre_query', $read, PHP_INT_MAX, 2);
+        try {
+            $this->query_xml_posts(array_merge($args, array(
+                'fields' => 'ids',
+                'cache_results' => false,
+                'update_post_meta_cache' => false,
+            )), $query);
+        } finally {
+            remove_filter('posts_pre_query', $read, PHP_INT_MAX);
+            remove_filter('posts_clauses', $clauses_filter, PHP_INT_MAX);
+        }
+        return $lastmods;
     }
 
     private function latest_modified_gmt($query_args) {
@@ -803,8 +975,14 @@ class AISEO_Sitemap {
         return $xml . $this->alternate_xml($alternates) . "\t</url>\n";
     }
 
+    /** Shared XML declaration and browser stylesheet for every sitemap. */
+    private function xml_prolog() {
+        return '<?xml version="1.0" encoding="UTF-8"?>' . "\n"
+            . '<?xml-stylesheet type="text/css" href="' . esc_url(AISEO_PLUGIN_URL . 'assets/sitemap.css') . '"?>' . "\n";
+    }
+
     private function urlset_open() {
-        $xml = '<?xml version="1.0" encoding="UTF-8"?>' . "\n";
+        $xml = $this->xml_prolog();
         $xml .= '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">' . "\n";
         return $xml;
     }
@@ -861,17 +1039,31 @@ class AISEO_Sitemap {
      * @return string Sitemap XML
      */
     public function generate_sitemap($post_type, $page = 1) {
-        $xml = '<?xml version="1.0" encoding="UTF-8"?>' . "\n";
-        $xml .= '<?xml-stylesheet type="text/xsl" href="' . esc_url(AISEO_PLUGIN_URL . 'assets/sitemap.xsl') . '"?>' . "\n";
+        $xml = $this->xml_prolog();
         $xml .= '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml"';
         $xml .= ' xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">' . "\n";
         
         // Get posts
-        $posts = in_array($post_type, $this->get_enabled_post_types(), true)
-            ? $this->query_xml_posts(array_merge($this->post_args($post_type), array('paged' => max(1, (int) $page))))->posts : array();
+        $enabled = in_array($post_type, $this->get_enabled_post_types(), true);
+        $posts = $enabled ? $this->query_xml_posts(array_merge($this->post_args($post_type), array('paged' => max(1, (int) $page))))->posts : array();
         
-        foreach ($posts as $post) {
-            $xml .= $this->generate_url_entry($post);
+        if ($enabled && has_filter('aiseo_sitemap_post_type_urls')) {
+            $indexed = array();
+            foreach ($posts as $post) {
+                $url = $this->post_sitemap_url($post);
+                if ($url !== '' && !$this->post_is_noindex($post->ID)) {
+                    $indexed[$url] = $post;
+                }
+            }
+            $urls = apply_filters('aiseo_sitemap_post_type_urls', array_keys($indexed), $post_type, (int) $page);
+            $urls = is_array($urls) ? array_filter($urls, array('AISEO_Meta', 'is_site_url')) : array_keys($indexed);
+            foreach (array_slice(array_unique($urls), 0, self::URLS_PER_PAGE) as $url) {
+                $xml .= isset($indexed[$url]) ? $this->generate_url_entry($indexed[$url], $url) : $this->sitemap_url_entry($url, '');
+            }
+        } else {
+            foreach ($posts as $post) {
+                $xml .= $this->generate_url_entry($post);
+            }
         }
         
         $xml .= '</urlset>';
@@ -879,16 +1071,52 @@ class AISEO_Sitemap {
         return $xml;
     }
     
+    private function post_sitemap_url($post) {
+        $permalink = get_permalink($post);
+        $redirect = AISEO_Redirects::resolve_post_redirect($post->ID, $permalink);
+        if ($redirect && in_array($redirect['status'], array(301, 308, 410), true)) {
+            return '';
+        }
+        return $this->sitemap_entry_url($permalink, AISEO_Meta::saved_canonical_url($post->ID));
+    }
+
+    /** Only the record that owns a URL can list it in XML. */
+    private function sitemap_entry_url($url, $canonical) {
+        $url = is_string($url) ? esc_url_raw($url) : '';
+        if (!AISEO_Meta::is_site_url($url)) {
+            return '';
+        }
+        if ($canonical === '') {
+            return $url;
+        }
+        if (!is_string($canonical)) {
+            return '';
+        }
+        $canonical = esc_url_raw($canonical);
+        return $this->url_identity($url) === $this->url_identity($canonical) ? $url : '';
+    }
+
+    /** Compare equivalent origins without collapsing distinct paths, queries or fragments. */
+    private function url_identity($url) {
+        $parts = wp_parse_url($url);
+        if (empty($parts['scheme']) || empty($parts['host']) || isset($parts['user']) || isset($parts['pass'])) {
+            return array();
+        }
+        $scheme = strtolower($parts['scheme']);
+        return array($scheme, strtolower($parts['host']), $parts['port'] ?? ($scheme === 'https' ? 443 : 80),
+            $parts['path'] ?? '/', $parts['query'] ?? null, $parts['fragment'] ?? null);
+    }
+
     /**
      * Generate URL entry for post
      *
      * @param WP_Post $post Post object
      * @return string URL entry XML
      */
-    private function generate_url_entry($post) {
+    private function generate_url_entry($post, $url = null) {
         $xml = "\t<url>\n";
         
-        $url = AISEO_Meta::local_canonical_url($post);
+        $url = $url ?? $this->post_sitemap_url($post);
         if ($url === '' || $this->post_is_noindex($post->ID)) {
             return '';
         }
@@ -947,6 +1175,11 @@ class AISEO_Sitemap {
         );
         
         $exclude = array();
+        foreach ((array) apply_filters('aiseo_sitemap_exclude_post_ids', array(), $post_type) as $id) {
+            if ((is_int($id) || (is_string($id) && ctype_digit($id))) && (int) $id > 0) {
+                $exclude[(int) $id] = true;
+            }
+        }
         if (in_array('page', (array) $post_type, true) && function_exists('wc_get_page_id')) {
             foreach (array('cart', 'checkout', 'myaccount') as $wc_page) {
                 $page_id = wc_get_page_id($wc_page);
@@ -1158,7 +1391,14 @@ class AISEO_Sitemap {
         if (!is_array($saved)) {
             $saved = $public_types;
         }
-        return array_values(array_intersect($saved, $public_types));
+        $enabled = array_values(array_intersect($saved, $public_types));
+        $filtered = apply_filters('aiseo_sitemap_post_types', $enabled);
+        if (is_array($filtered)) {
+            $enabled = array_intersect(array_filter($filtered, 'is_string'), $public_types);
+        }
+        return array_values(array_filter($enabled, static function ($type) {
+            return !AISEO_Robots::singular_type_is_noindex($type);
+        }));
     }
 
     /**
@@ -1185,6 +1425,9 @@ class AISEO_Sitemap {
      * Clear sitemap cache
      */
     public function clear_cache() {
+        if (class_exists('AISEO_Core') && AISEO_Core::defer_migration_sitemap_flush()) {
+            return;
+        }
         update_option('aiseo_sitemap_generation', wp_generate_uuid4(), false);
         delete_transient('aiseo_sitemap_populated_types');
     }
@@ -1246,20 +1489,6 @@ class AISEO_Sitemap {
         }
         
         return $output;
-    }
-    
-    /**
-     * Ping search engines about sitemap update
-     */
-    public function ping_search_engines() {
-        // Use old-style URL as primary
-        $sitemap_url = urlencode(home_url('/sitemap_index.xml'));
-        
-        // Google
-        wp_remote_get("https://www.google.com/ping?sitemap={$sitemap_url}");
-        
-        // Bing
-        wp_remote_get("https://www.bing.com/ping?sitemap={$sitemap_url}");
     }
     
     /**

@@ -32,6 +32,8 @@ class AISEO_Admin {
         $this->define_tabs();
 
         add_action('admin_menu', array($this, 'add_admin_menu'));
+        add_action('current_screen', array($this, 'add_migration_help'));
+        add_filter('plugin_row_meta', array($this, 'add_docs_link'), 10, 2);
         add_action('admin_enqueue_scripts', array($this, 'enqueue_admin_assets'));
         add_action('enqueue_block_editor_assets', array($this, 'enqueue_gutenberg_assets'));
         add_action('wp_ajax_aiseo_admin_action', array($this, 'handle_ajax_request'));
@@ -49,6 +51,7 @@ class AISEO_Admin {
         add_action('wp_ajax_aiseo_delete_redirect', array($this, 'ajax_delete_redirect'));
         add_action('admin_post_aiseo_export_redirects', array($this, 'handle_export_redirects'));
         add_action('admin_post_aiseo_import_redirects', array($this, 'handle_import_redirects'));
+        add_action('admin_post_aiseo_migrate_redirects', array($this, 'handle_migrate_redirects'));
         add_action('wp_ajax_aiseo_optimize_permalinks', array($this, 'ajax_optimize_permalinks'));
         add_action('wp_ajax_aiseo_regenerate_sitemap', array($this, 'ajax_regenerate_sitemap'));
         add_action('wp_ajax_aiseo_generate_image_alt', array($this, 'ajax_generate_image_alt'));
@@ -80,6 +83,7 @@ class AISEO_Admin {
         
         // Bulk Operations
         add_action('wp_ajax_aiseo_import_seo', array($this, 'ajax_import_seo'));
+        add_action('admin_post_aiseo_migration_standby', array($this, 'save_migration_standby'));
         add_action('wp_ajax_aiseo_import_json', array($this, 'ajax_import_json'));
         add_action('wp_ajax_aiseo_export_seo', array($this, 'ajax_export_seo'));
         add_action('wp_ajax_aiseo_save_title', array($this, 'ajax_save_title'));
@@ -458,6 +462,14 @@ class AISEO_Admin {
             ),
         );
 
+        if (current_user_can('manage_options') || current_user_can('aiseo_manage_settings')) {
+            $shortcuts[] = array(
+                'title' => __('Migration', 'seo-wordpress'),
+                'cap' => current_user_can('manage_options') ? 'manage_options' : 'aiseo_manage_settings',
+                'slug' => 'admin.php?page=aiseo&tab=bulk-operations#aiseo-migration',
+            );
+        }
+
         foreach ($shortcuts as $shortcut) {
             add_submenu_page(
                 'aiseo',
@@ -532,11 +544,20 @@ class AISEO_Admin {
             wp_enqueue_script(
                 'aiseo-bulk',
                 AISEO_PLUGIN_URL . 'admin/js/aiseo-bulk.js',
-                array('jquery', 'aiseo-admin'),
+                array('jquery', 'aiseo-admin', 'aiseo-backup-reader'),
+                AISEO_VERSION,
+                true
+            );
+            wp_enqueue_script(
+                'aiseo-backup-reader',
+                AISEO_PLUGIN_URL . 'admin/js/aiseo-backup-reader.js',
+                array(),
                 AISEO_VERSION,
                 true
             );
             wp_localize_script('aiseo-bulk', 'aiseoBulk', array(
+                'canPageBackup' => current_user_can('manage_options'),
+                'migrationScope' => get_current_blog_id() . ':' . get_current_user_id(),
                 'i18n' => array(
                     'selectPosts' => __('Please select at least one post', 'seo-wordpress'),
                     'processing' => __('Processing', 'seo-wordpress'),
@@ -582,9 +603,26 @@ class AISEO_Admin {
                     'importPreviewReady' => __('Preview ready. No data was written.', 'seo-wordpress'),
                     'importApply' => __('Apply this import', 'seo-wordpress'),
                     'importComplete' => __('Import finished.', 'seo-wordpress'),
+                    'importBatch' => __('Post batches completed:', 'seo-wordpress'),
+                    'importResume' => __('Retry current batch', 'seo-wordpress'),
+                    'importPause' => __('Pause after this batch', 'seo-wordpress'),
+                    'importPaused' => __('Paused. Resume from the last completed batch.', 'seo-wordpress'),
+                    'importResumePaused' => __('Resume migration', 'seo-wordpress'),
+                    'importRecovered' => __('Saved progress was found for this tab. Resume from the last completed batch.', 'seo-wordpress'),
+                    'importDiscard' => __('Discard saved progress', 'seo-wordpress'),
+                    'importDiscarded' => __('Saved progress was discarded. Changes already applied are kept.', 'seo-wordpress'),
+                    'importModePreview' => __('Preview', 'seo-wordpress'),
+                    'importModeApply' => __('Apply', 'seo-wordpress'),
+                    'importInterruptedApply' => __('A request can save fields before its response is interrupted. Those fields may appear as already matching after you resume.', 'seo-wordpress'),
+                    'importEarlierReviewRows' => __('The results include totals from before the reload. The CSV and example records cover the batches completed since the reload.', 'seo-wordpress'),
+                    'importInterrupted' => __('This step did not finish. Completed batches are kept.', 'seo-wordpress'),
+                    'importSettingsStage' => __('Processing author, taxonomy, template and site settings selections…', 'seo-wordpress'),
                     'importPostCount' => __('Posts', 'seo-wordpress'),
                     'importTermCount' => __('Taxonomy terms', 'seo-wordpress'),
                     'importTemplateCount' => __('Default templates', 'seo-wordpress'),
+                    'importAuthorCount' => __('Authors', 'seo-wordpress'),
+                    'importSettingCount' => __('Site settings', 'seo-wordpress'),
+                    'importReviewDownload' => __('Download post review CSV', 'seo-wordpress'),
                     'importFieldReport' => __('Field report', 'seo-wordpress'),
                     'importExamples' => __('Example records', 'seo-wordpress'),
                     'importChanged' => __('Changed', 'seo-wordpress'),
@@ -595,16 +633,36 @@ class AISEO_Admin {
                     'importFailedFields' => __('Failed', 'seo-wordpress'),
                     'importUnsupported' => __('This source does not support the following selected data:', 'seo-wordpress'),
                     'selectJsonFile' => __('Please choose a JSON backup file to import.', 'seo-wordpress'),
-                    'success' => __('Success!', 'seo-wordpress'),
                     'imported' => __('Imported', 'seo-wordpress'),
                     'itemsFrom' => __('items from', 'seo-wordpress'),
                     'importFailed' => __('Import failed', 'seo-wordpress'),
-                    'exporting' => __('Exporting...', 'seo-wordpress'),
                     'preparing' => __('Preparing export...', 'seo-wordpress'),
                     'noExport' => __('No data to export.', 'seo-wordpress'),
-                    'exported' => __('Exported', 'seo-wordpress'),
-                    'postsTo' => __('posts to', 'seo-wordpress'),
                     'exportFailed' => __('Export failed', 'seo-wordpress'),
+                    'backupRequestFailed' => __('Could not finish this backup step.', 'seo-wordpress'),
+                    'backupResume' => __('Resume', 'seo-wordpress'),
+                    'backupStop' => __('Stop', 'seo-wordpress'),
+                    'backupPaused' => __('Paused. You can resume while this page stays open.', 'seo-wordpress'),
+                    'backupChecking' => __('Checking backup file…', 'seo-wordpress'),
+                    'backupPostTooLarge' => __('A single backup record exceeds the browser restore limit. Restore the file with WP-CLI.', 'seo-wordpress'),
+                    'backupInvalid' => __('This file is not a complete AISEO JSON backup.', 'seo-wordpress'),
+                    'backupOverwriteReview' => __('Fields in the backup can replace existing values. Keep a current backup before restoring.', 'seo-wordpress'),
+                    'backupPreserveReview' => __('Existing populated fields will be preserved.', 'seo-wordpress'),
+                    'backupFileReady' => __('post records checked. Nothing has been written.', 'seo-wordpress'),
+                    'backupNoRows' => __('The backup contains no post records.', 'seo-wordpress'),
+                    'backupApply' => __('Restore checked file', 'seo-wordpress'),
+                    'backupCancel' => __('Cancel', 'seo-wordpress'),
+                    'backupRestoreDone' => __('Restore finished.', 'seo-wordpress'),
+                    'backupProcessed' => __('records processed', 'seo-wordpress'),
+                    'backupUpdated' => __('updated', 'seo-wordpress'),
+                    'backupSkipped' => __('skipped', 'seo-wordpress'),
+                    'backupFailed' => __('failed', 'seo-wordpress'),
+                    'backupRestoreStopped' => __('Restore stopped. Changes already applied are kept.', 'seo-wordpress'),
+                    'backupPrepared' => __('post records prepared', 'seo-wordpress'),
+                    'backupDownloadReady' => __('Backup download started.', 'seo-wordpress'),
+                    'backupExportStopped' => __('Export stopped. No incomplete backup was saved.', 'seo-wordpress'),
+                    'backupFileSaved' => __('Backup saved to the chosen file.', 'seo-wordpress'),
+                    'backupFileError' => __('Could not save to the chosen file. Try again or use Export to JSON.', 'seo-wordpress'),
                 ),
             ));
         }
@@ -1045,6 +1103,12 @@ class AISEO_Admin {
                 'icon' => 'dashicons-chart-line',
                 'cap' => 'aiseo_manage_settings',
                 'url' => admin_url('admin.php?page=aiseo&tab=monitoring'),
+            ),
+            'visibility' => array(
+                'title' => __('AI visibility & results', 'seo-wordpress'),
+                'icon' => 'dashicons-visibility',
+                'cap' => 'aiseo_manage_settings',
+                'url' => admin_url('admin.php?page=aiseo-visibility'),
             ),
             'advanced' => array(
                 'title' => __('Advanced', 'seo-wordpress'),
@@ -1917,6 +1981,45 @@ class AISEO_Admin {
         exit;
     }
     
+    /** Preview or apply a bounded batch from the current site's native redirect tables. */
+    public function handle_migrate_redirects() {
+        check_admin_referer('aiseo_migrate_redirects');
+        if (!current_user_can('manage_options') && !current_user_can('aiseo_manage_settings')) {
+            wp_die(esc_html__('Permission denied', 'seo-wordpress'), '', array('response' => 403));
+        }
+
+        $key = 'aiseo_native_redirect_report_' . get_current_user_id();
+        $report = get_transient($key);
+        $mode = isset($_POST['aiseo_migrate_mode']) ? sanitize_key(wp_unslash($_POST['aiseo_migrate_mode'])) : '';
+        $source = isset($_POST['aiseo_redirect_source']) ? sanitize_key(wp_unslash($_POST['aiseo_redirect_source'])) : '';
+        $cursor = '';
+        $fingerprint = '';
+        if (in_array($mode, array('apply', 'next', 'retry'), true)) {
+            $source = is_array($report) ? ($report['source'] ?? '') : '';
+            if ($mode === 'next') {
+                $cursor = $report['next_cursor'] ?? null;
+            } else {
+                $cursor = $report['cursor'] ?? '';
+            }
+            $fingerprint = $report['fingerprint'] ?? '';
+        }
+
+        $confirmed = isset($_POST['aiseo_redirect_preview']) ? sanitize_text_field(wp_unslash($_POST['aiseo_redirect_preview'])) : '';
+        require_once AISEO_PLUGIN_DIR . 'includes/class-aiseo-native-redirect-migration.php';
+        if (!is_string($cursor) || ($mode === 'apply' && ($fingerprint === '' || !hash_equals($fingerprint, $confirmed)))) {
+            $result = new WP_Error('invalid_preview', __('Preview a redirect batch before applying it.', 'seo-wordpress'));
+        } else {
+            $result = (new AISEO_Native_Redirect_Migration())->run($source, $cursor, $mode === 'apply', $fingerprint);
+        }
+        if (is_wp_error($result)) {
+            $result = array('source' => $source, 'cursor' => $cursor, 'error' => $result->get_error_message());
+        }
+
+        set_transient($key, $result, 15 * MINUTE_IN_SECONDS);
+        wp_safe_redirect(admin_url('admin.php?page=aiseo&tab=technical-seo#aiseo-native-redirects'));
+        exit;
+    }
+
     /**
      * AJAX: Optimize permalinks (Technical SEO)
      */
@@ -2495,6 +2598,39 @@ class AISEO_Admin {
         wp_send_json_success($rows);
     }
     
+    public function save_migration_standby() {
+        if (!current_user_can('manage_options')) {
+            wp_die(esc_html__('Only a site administrator can change migration standby.', 'seo-wordpress'), '', array('response' => 403));
+        }
+        check_admin_referer('aiseo_migration_standby');
+        $enabled = isset($_POST['standby']) && is_string($_POST['standby']) && sanitize_key(wp_unslash($_POST['standby'])) === '1';
+        update_option(AISEO_Migration_Standby::OPTION, $enabled ? '1' : '0', true);
+        delete_option('rewrite_rules');
+        wp_safe_redirect(admin_url('admin.php?page=aiseo&tab=bulk-operations#aiseo-migration'));
+        exit;
+    }
+
+    public function add_docs_link($links, $file) {
+        if ($file === plugin_basename(AISEO_PLUGIN_FILE)) {
+            $links[] = '<a href="' . esc_url('https://seo.praison.ai/') . '">' .
+                esc_html__('Documentation', 'seo-wordpress') . '</a>';
+        }
+        return $links;
+    }
+
+    public function add_migration_help($screen) {
+        if (!$screen || $screen->id !== 'toplevel_page_aiseo'
+            || (!current_user_can('manage_options') && !current_user_can('aiseo_manage_settings'))) {
+            return;
+        }
+        $screen->add_help_tab(array(
+            'id' => 'aiseo-migration',
+            'title' => __('Migration', 'seo-wordpress'),
+            'content' => '<p><a href="' . esc_url('https://seo.praison.ai/docs/management/migration') . '">' .
+                esc_html__('Preview your import and verify SEO after switching.', 'seo-wordpress') . '</a></p>',
+        ));
+    }
+
     /**
      * AJAX: Import SEO data (Bulk Operations tab)
      */
@@ -2518,14 +2654,24 @@ class AISEO_Admin {
         
         $importer = new AISEO_Import_Export();
         $dry_run = isset($_POST['dry_run']) && sanitize_key(wp_unslash($_POST['dry_run'])) === '1';
-        $result = $importer->import_from($source, array(
+        $options = array(
             'overwrite' => $overwrite,
             'dry_run' => $dry_run,
             'report' => isset($_POST['report']) && sanitize_key(wp_unslash($_POST['report'])) === '1',
             'include_terms' => isset($_POST['include_terms']) && sanitize_key(wp_unslash($_POST['include_terms'])) === '1',
             'include_templates' => isset($_POST['include_templates']) && sanitize_key(wp_unslash($_POST['include_templates'])) === '1',
-        ));
-        
+            'include_authors' => isset($_POST['include_authors']) && sanitize_key(wp_unslash($_POST['include_authors'])) === '1',
+            'include_settings' => isset($_POST['include_settings']) && sanitize_key(wp_unslash($_POST['include_settings'])) === '1',
+            'post_type' => isset($_POST['post_type']) && is_string($_POST['post_type']) ? sanitize_key(wp_unslash($_POST['post_type'])) : 'any',
+            'published_only' => isset($_POST['published_only']) && sanitize_key(wp_unslash($_POST['published_only'])) === '1',
+            'skip_posts' => isset($_POST['skip_posts']) && sanitize_key(wp_unslash($_POST['skip_posts'])) === '1',
+        );
+        if (isset($_POST['batch_size'], $_POST['after_id'])) {
+            $options['batch_size'] = absint($_POST['batch_size']);
+            $options['after_id'] = absint($_POST['after_id']);
+        }
+
+        $result = $importer->import_from($source, $options);
         if (is_wp_error($result)) {
             wp_send_json_error($result->get_error_message());
         }
@@ -2601,6 +2747,12 @@ class AISEO_Admin {
             return;
         }
 
+        if (isset($_POST['batch']) && is_string($_POST['batch']) && sanitize_key(wp_unslash($_POST['batch'])) === '1'
+            && (strlen($raw_json) > 1024 * 1024 || !is_array($decoded['posts'] ?? null) || count($decoded['posts']) > 50)) {
+            wp_send_json_error(__('Each restore batch must contain at most 50 posts and 1 MB of JSON.', 'seo-wordpress'), 400);
+            return;
+        }
+
         $overwrite = !empty($_POST['overwrite']) && sanitize_text_field(wp_unslash($_POST['overwrite'])) !== '0';
         $importer = new AISEO_Import_Export();
         $result = $importer->import_from_json($decoded, array(
@@ -2650,7 +2802,21 @@ class AISEO_Admin {
         }
         
         $exporter = new AISEO_Import_Export();
-        $result = $exporter->export_to($format);
+        if (isset($_POST['batch']) && is_string($_POST['batch']) && sanitize_key(wp_unslash($_POST['batch'])) === '1') {
+            $cursor_rules = array('options' => array('min_range' => 0));
+            $after_id = isset($_POST['after_id']) && is_string($_POST['after_id'])
+                ? filter_var(sanitize_text_field(wp_unslash($_POST['after_id'])), FILTER_VALIDATE_INT, $cursor_rules) : false;
+            $through_id = isset($_POST['through_id']) && is_string($_POST['through_id'])
+                ? filter_var(sanitize_text_field(wp_unslash($_POST['through_id'])), FILTER_VALIDATE_INT, $cursor_rules) : null;
+            if ($after_id === false || $through_id === false || (isset($_POST['through_id']) && $through_id === null)
+                || ($through_id === null && $after_id !== 0)) {
+                wp_send_json_error(__('Invalid backup cursor.', 'seo-wordpress'), 400);
+                return;
+            }
+            $result = $exporter->export_browser_batch($format, $after_id, $through_id);
+        } else {
+            $result = $exporter->export_to($format);
+        }
         
         if (is_wp_error($result)) {
             wp_send_json_error($result->get_error_message());
